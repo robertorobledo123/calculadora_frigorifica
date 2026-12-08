@@ -344,6 +344,8 @@
     return { thermal, electric };
   }
 
+  const NO_COOLING_TIME = 'No quedan horas útiles para refrigerar. Revisa las horas disponibles antes del deshielo y la duración de las paradas.';
+
   function defrostAvailability(data) {
     const defrostMinutes = positive(data.defrostCount) * (positive(data.defrostMinutes) + positive(data.dripMinutes) + positive(data.fanDelayMinutes));
     const unavailableHours = defrostMinutes / 60 + positive(data.extraDowntimeHours);
@@ -452,8 +454,8 @@
     ];
 
     const totalEnergy = loads.reduce((sum, item) => sum + item.energy, 0);
-    const runtime = clamp(finite(data.runtimeHours, 1), 1, 24);
-    const netRuntime = availability.availableHours > 0 ? Math.min(runtime, availability.availableHours) : runtime;
+    const netRuntime = availability.availableHours;
+    if (netRuntime <= 0) throw new RangeError(NO_COOLING_TIME);
     const productWindow = clamp(finite(data.productHours, netRuntime), 0.1, 24);
     const energyCapacity = totalEnergy / netRuntime;
     const processCapacity = productCooling / productWindow + (totalEnergy - productCooling) / netRuntime;
@@ -541,7 +543,7 @@
       ['respiration', 'La respiración no puede ser negativa.', value => value >= 0],
       ['packagingPct', 'El porcentaje de empaque debe estar entre 0 y 100.', value => value >= 0 && value <= 100],
       ['packagingCp', 'El Cp de empaque no puede ser negativo.', value => value >= 0],
-      ['runtimeHours', 'Las horas de refrigeración deben estar entre 1 y 24.', value => value >= 1 && value <= 24],
+      ['runtimeHours', 'Las horas disponibles antes del deshielo deben estar entre 1 y 24.', value => value >= 1 && value <= 24],
       ['productHours', 'El tiempo objetivo de producto debe estar entre 0.1 y 24 h.', value => value >= 0.1 && value <= 24],
       ['safetyMargin', 'El margen de diseño debe estar entre 0 y 100%.', value => value >= 0 && value <= 100],
       ['carnotEfficiency', 'La eficiencia vs. Carnot debe estar entre 10 y 80%.', value => value >= 10 && value <= 80],
@@ -591,6 +593,7 @@
       if (!Number.isFinite(value) || value <= -273.15) errors.push('Las temperaturas deben ser finitas y estar sobre el cero absoluto.');
     });
 
+    if (defrostAvailability(data).availableHours <= 0) errors.push(NO_COOLING_TIME);
     const geom = geometry(data);
     const rawDoorArea = normalizeDoors(data).reduce((sum, door) => sum + door.width * door.height, 0);
     if (rawDoorArea > geom.grossWallArea) errors.push('El área de puertas no puede exceder el área total de muros.');
