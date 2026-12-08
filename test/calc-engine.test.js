@@ -153,6 +153,18 @@ run('deshielo reduce disponibilidad neta', () => {
   approx(result.availableHours, 20 - 70 / 60, 1e-12, 'horas netas');
 });
 
+run('aislamiento libre usa U de ficha o el espesor y la conductividad de la capa', () => {
+  assert.equal(engine.insulationU(null, null, 0.31), 0.31);
+  assert.equal(engine.insulationU(100, 0.024, 0.31), 0.24);
+  assert.equal(engine.insulationU(200, 0.024, 0.31), 0.12);
+  for (const args of [[null, 0.024, 0.31], [0, 0.024, null], [100, -1, null], [null, null, null]]) {
+    assert.equal(engine.insulationU(...args), null);
+  }
+  const data = baseData();
+  const walls = mm => engine.transmissionLoad({ ...data, wallU:engine.insulationU(mm, 0.024, null) }).walls;
+  approx(walls(200), walls(100) / 2);
+});
+
 run('capacidad convencional usa las horas útiles y rechaza horarios agotados', () => {
   const data = { ...baseData(), runtimeHours: 20, defrostCount: 4, defrostMinutes: 30, dripMinutes: 0, fanDelayMinutes: 0 };
   const result = engine.calculate(data);
