@@ -8,6 +8,8 @@ Esta aplicación entrega cálculos preliminares. La selección final de equipos 
 
 ### Transmisión
 
+Para la captura libre se usa la U de la ficha del conjunto. Si se ingresa conductividad λ, se requiere el espesor y se estima la U de una sola capa homogénea como `λ / (espesor_mm / 1000)`. La descripción identifica el material. La aproximación omite películas superficiales, otras capas y puentes térmicos. La relación para la resistencia de la capa es `R = e / λ` (ISO 6946, resistencia térmica de capas homogéneas); la U del conjunto completo debe obtenerse de su ficha o de la resistencia total.
+
 Formula:
 
 `Q = U x A x DeltaT x horas / 1000`
@@ -176,4 +178,3 @@ No usa temperatura de condensación ficticia. Métodos válidos:
 ### Dos etapas
 
 No usa factores arbitrarios. Usa COP introducido, capacidad/potencia de catálogo o datos de etapas alta/baja.
-
