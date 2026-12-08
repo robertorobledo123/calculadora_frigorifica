@@ -153,6 +153,18 @@ run('deshielo reduce disponibilidad neta', () => {
   approx(result.availableHours, 20 - 70 / 60, 1e-12, 'horas netas');
 });
 
+run('capacidad convencional usa las horas útiles y rechaza horarios agotados', () => {
+  const data = { ...baseData(), runtimeHours: 20, defrostCount: 4, defrostMinutes: 30, dripMinutes: 0, fanDelayMinutes: 0 };
+  const result = engine.calculate(data);
+  assert.equal(result.availability.availableHours, 18);
+  approx(result.energyCapacity, result.totalEnergy / 18);
+  for (const runtimeHours of [2, 1.5]) {
+    const invalid = { ...data, runtimeHours };
+    assert.ok(engine.validateData(invalid).some(message => message.includes('No quedan horas útiles')));
+    assert.throws(() => engine.calculate(invalid), /No quedan horas útiles/);
+  }
+});
+
 run('margen, conversiones y consumo mensual', () => {
   approx(engine.applyDesignMargin(10, 10), 11, 1e-12, 'margen 10%');
   const conv = engine.convertCapacity(10);
