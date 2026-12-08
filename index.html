@@ -708,20 +708,21 @@ function validateData(data) {
   return FrigoCalcEngine.validateData(data);
 }
 
-function runCalculation(options = {}) {
-  const data = { ...collectData(), ...options };
+function runCalculation({ revealResults = true } = {}) {
+  const data = collectData();
   const errors = validateData(data);
   if (errors.length) { showToast(errors[0]); return null; }
+
   const result = calculateFromData(data);
-  if (!Object.keys(options).length) {
-    lastResult = result;
-    localStorage.setItem('frigocalc_last_result', JSON.stringify(result));
-    renderResults(result);
-    renderOverview(result);
-    renderReport();
-    $('#resultsSection').classList.remove('hidden');
-    $('#liveCapacity').textContent = `${nf.format(result.requiredCapacity)} kW`;
-    $('#liveCapacity').nextElementSibling.textContent = `${nf.format(result.tr)} TR · margen ${data.safetyMargin}% · COP ${nf.format(result.estimatedCop)}`;
+  lastResult = result;
+  localStorage.setItem('frigocalc_last_result', JSON.stringify(result));
+  renderResults(result);
+  renderOverview(result);
+  renderReport();
+  $('#resultsSection').classList.remove('hidden');
+  $('#liveCapacity').textContent = `${nf.format(result.requiredCapacity)} kW`;
+  $('#liveCapacity').nextElementSibling.textContent = `${nf.format(result.tr)} TR · margen ${data.safetyMargin}% · COP ${nf.format(result.estimatedCop)}`;
+  if (revealResults) {
     $('#resultsSection').scrollIntoView({ behavior:'smooth', block:'start' });
     showToast('Cálculo completado correctamente.');
   }
@@ -846,9 +847,10 @@ function renderScenarios() {
 }
 
 function saveCurrentProject() {
-  const data = FrigoCalcEngine.migrateData ? FrigoCalcEngine.migrateData(collectData()) : collectData();
+  const result = runCalculation({ revealResults: false });
+  if (!result) return;
   const projects = safeParseStorage('frigocalc_projects', []).map(migrateProject);
-  const record = { schemaVersion:SCHEMA_VERSION, id:crypto.randomUUID(), savedAt:new Date().toISOString(), data, result:lastResult };
+  const record = { schemaVersion:SCHEMA_VERSION, id:crypto.randomUUID(), savedAt:new Date().toISOString(), data:result.data, result };
   projects.unshift(record);
   localStorage.setItem('frigocalc_projects', JSON.stringify(projects));
   renderProjects();
@@ -993,8 +995,13 @@ function initializeEvents() {
   $('#calcForm').addEventListener('input', updateLiveSummary);
   $('#saveProjectButton').addEventListener('click', saveCurrentProject);
   $('#saveProjectPageButton').addEventListener('click', saveCurrentProject);
-  $('#printReportButton').addEventListener('click', () => window.print());
-  $('#exportJsonButton').addEventListener('click', () => downloadJson(`frigocalc-${Date.now()}.json`, { data:collectData(), result:lastResult }));
+  $('#printReportButton').addEventListener('click', () => {
+    if (runCalculation({ revealResults: false })) window.print();
+  });
+  $('#exportJsonButton').addEventListener('click', () => {
+    const result = runCalculation({ revealResults: false });
+    if (result) downloadJson(`frigocalc-${Date.now()}.json`, { data:result.data, result });
+  });
   $('#newProductButton').addEventListener('click', () => $('#customProductDialog').showModal());
   $('#exportProductsButton').addEventListener('click', exportCustomProducts);
   $('#importProductsButton').addEventListener('click', () => $('#productImportInput').click());
@@ -1040,7 +1047,7 @@ function init() {
   populateProductSelect(); renderProductTable(); renderScenarios(); renderProjects(); initializeEvents(); showStep(1); updateLiveSummary();
   const saved = localStorage.getItem('frigocalc_last_result');
   if (saved) {
-    try { lastResult = JSON.parse(saved); lastResult.data = FrigoCalcEngine.migrateData ? FrigoCalcEngine.migrateData(lastResult.data || {}) : lastResult.data; renderResults(lastResult); renderOverview(lastResult); $('#resultsSection').classList.remove('hidden'); $('#liveCapacity').textContent=`${nf.format(lastResult.requiredCapacity)} kW`; } catch { /* ignore corrupt local data */ }
+    try { lastResult = JSON.parse(saved); lastResult.data = FrigoCalcEngine.migrateData ? FrigoCalcEngine.migrateData(lastResult.data || {}) : lastResult.data; applyData(lastResult.data); renderResults(lastResult); renderOverview(lastResult); $('#resultsSection').classList.remove('hidden'); $('#liveCapacity').textContent=`${nf.format(lastResult.requiredCapacity)} kW`; } catch { /* ignore corrupt local data */ }
   }
   renderReport();
 }
