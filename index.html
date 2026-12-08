@@ -401,7 +401,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
                 <div class="form-step" data-step-panel="4">
                   <div class="section-title"><h2>Condiciones del sistema</h2><p>Define las horas disponibles, margen y condiciones para estimar consumo.</p></div>
                   <div class="form-grid three">
-                    <label>Horas de refrigeración <span>h/día</span><input id="runtimeHours" type="number" min="1" max="24" step="0.5" value="18" /></label>
+                    <label>Horas disponibles antes del deshielo <span>h/día</span><input id="runtimeHours" type="number" min="1" max="24" step="0.5" value="18" /></label>
                     <label>Margen de diseño <span>%</span><input id="safetyMargin" type="number" min="0" max="100" step="1" value="10" /></label>
                     <label>Temperatura evaporación <span>°C</span><input id="evapTemp" type="number" step="0.5" value="-25" /></label>
                     <label>Temperatura condensación <span>°C</span><input id="condTemp" type="number" step="0.5" value="45" /></label>
@@ -447,7 +447,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
           <section class="results-section hidden" id="resultsSection">
             <div class="results-heading"><div><span class="eyebrow">RESULTADOS</span><h2>Capacidad frigorífica recomendada</h2></div><div><button class="btn secondary" id="addScenarioButton">Añadir como escenario</button><button class="btn primary" data-go="report">Generar reporte</button></div></div>
             <div class="result-hero">
-              <div class="big-result"><span>CAPACIDAD DE SELECCIÓN</span><strong id="resultCapacity">0.00 <small>kW</small></strong><p id="resultConversions">0 BTU/h · 0 TR</p></div>
+              <div class="big-result"><span>CAPACIDAD DE SELECCIÓN</span><strong id="resultCapacity">0.00 <small>kW</small></strong><p id="resultConversions">0 BTU/h · 0 TR</p><p id="resultHours"></p></div>
               <div class="result-kpis"><div><span>Energía térmica</span><strong id="resultDailyEnergy">0 kWh/día</strong></div><div><span>Carga promedio</span><strong id="resultAverage">0 kW</strong></div><div><span>COP estimado</span><strong id="resultCop">0.00</strong></div><div><span>Costo eléctrico</span><strong id="resultMonthlyCost">$0/mes</strong></div></div>
             </div>
             <div class="result-grid">
@@ -729,7 +729,14 @@ function runCalculation({ revealResults = true } = {}) {
   return result;
 }
 
+function operatingHoursText(result) {
+  const a = result.availability;
+  if (!a) return 'Proyecto anterior. Recalcula para consultar las horas útiles.';
+  return `${nf.format(result.data.runtimeHours)} h disponibles − ${nf.format(a.unavailableHours)} h de paradas por deshielo u otros tiempos fuera de servicio = ${nf.format(a.availableHours)} h útiles al día.`;
+}
+
 function renderResults(result) {
+  $('#resultHours').textContent = operatingHoursText(result);
   $('#resultCapacity').innerHTML = `${nf.format(result.requiredCapacity)} <small>kW</small>`;
   $('#resultConversions').textContent = `${nf.format(result.btu)} BTU/h · ${nf.format(result.tr)} TR`;
   $('#resultDailyEnergy').textContent = `${nf.format(result.totalEnergy)} kWh/día`;
@@ -758,12 +765,12 @@ function buildWarnings(result) {
   else list.push({ good:true, title:'Infiltración controlada', text:`Su participación es ${nf.format(infiltration.percent)}% de la energía diaria.` });
   if (product.percent > 50) list.push({ title:'Carga de producto dominante', text:'La capacidad depende fuertemente de la rotación y del tiempo objetivo. Confirma masa y temperatura de entrada.' });
   if (transmission.percent > 35) list.push({ title:'Oportunidad de aislamiento', text:'La envolvente tiene un peso importante. Compara un panel con menor valor U.' });
-  if (data.runtimeHours < 16) list.push({ title:'Pocas horas disponibles', text:'La capacidad de selección aumenta porque la energía diaria debe retirarse en menos horas.' });
+  if ((result.availability?.availableHours ?? data.runtimeHours) < 16) list.push({ title:'Pocas horas disponibles', text:'La capacidad de selección aumenta porque la energía diaria debe retirarse en menos horas.' });
   if (result.directElectricKwhDay > 0) list.push({ good:true, title:'Consumo directo separado', text:`Ventiladores, deshielo, bombas y auxiliares suman ${nf.format(result.directElectricKwhDay)} kWh/día eléctricos antes del costo mensual.` });
   if (data.productUnverified) list.push({ title:'Producto sin fuente verificada', text:'Las propiedades térmicas del producto se conservan como dato preliminar y deben confirmarse para selección final.' });
   if (estimatedCop < 1.5) list.push({ title:'COP estimado bajo', text:'Revisa el diferencial entre evaporación y condensación; puede indicar alto consumo y descarga severa.' });
   else list.push({ good:true, title:'COP preliminar razonable', text:`El valor estimado es ${nf.format(estimatedCop)}. Debe validarse con software del fabricante.` });
-  if (requiredCapacity > 0) list.push({ good:true, title:'Margen aplicado de forma explícita', text:`Se añadió ${data.safetyMargin}% después de convertir la energía diaria a capacidad durante ${data.runtimeHours} h/día.` });
+  if (requiredCapacity > 0) list.push({ good:true, title:'Margen aplicado de forma explícita', text:`Se añadió ${data.safetyMargin}% después de convertir la energía diaria a capacidad durante las horas útiles de refrigeración.` });
   return list.slice(0,4);
 }
 
@@ -826,7 +833,10 @@ function renderProductTable(filter = '') {
 
 function addScenario(name, overrides = {}) {
   const baseData = collectData();
-  const result = calculateFromData({ ...baseData, ...overrides });
+  const data = { ...baseData, ...overrides };
+  const errors = validateData(data);
+  if (errors.length) { showToast(errors[0]); return; }
+  const result = calculateFromData(data);
   scenarios.push({ id:crypto.randomUUID(), name, overrides, result });
   localStorage.setItem('frigocalc_scenarios', JSON.stringify(scenarios));
   renderScenarios();
@@ -912,6 +922,7 @@ function renderReport() {
     return;
   }
   const r = lastResult, d = r.data;
+  const operatingHours = r.availability?.availableHours ?? d.runtimeHours;
   const factors = r.factors || selectionFactors(d);
   const geometry = r.geometry || FrigoCalcEngine.geometry(d);
   const pressureKPa = r.air?.pressureKPa ?? FrigoCalcEngine.pressureKPa(d);
@@ -927,7 +938,7 @@ function renderReport() {
     <section class="report-section"><h2>1. Resumen ejecutivo</h2><div class="report-grid">
       ${reportField('Aplicación',d.applicationType)}${reportField('Capacidad de selección',nf.format(r.requiredCapacity)+' kW')}${reportField('Energía diaria',nf.format(r.totalEnergy)+' kWh/día')}
       ${reportField('Carga promedio',nf.format(r.averageLoad)+' kW')}${reportField('COP preliminar',nf.format(r.estimatedCop))}${reportField('Consumo mensual',nf.format(r.monthlyConsumption)+' kWh')}${reportField('Versión motor',r.engineVersion || FrigoCalcEngine.ENGINE_VERSION || 'N/D')}
-    </div><div class="report-note">La carga térmica se calcula independientemente del refrigerante y de la configuración del sistema. La capacidad de selección parte de la energía frigorífica diaria, el tiempo objetivo del producto y las ${d.runtimeHours} horas disponibles; después se aplica únicamente el margen explícito de ${d.safetyMargin}%. El consumo mensual suma compresor por COP más ventiladores, deshielo, bombas y auxiliares eléctricos directos.</div></section>
+    </div><div class="report-note">La carga térmica se calcula independientemente del refrigerante y de la configuración del sistema. La capacidad de selección parte de la energía frigorífica diaria, el tiempo objetivo del producto y las horas útiles de refrigeración. ${operatingHoursText(r)} Después se aplica únicamente el margen explícito de ${d.safetyMargin}%. El consumo mensual suma compresor por COP más ventiladores, deshielo, bombas y auxiliares eléctricos directos.</div></section>
     <section class="report-section"><h2>2. Condiciones de diseño</h2><div class="report-grid">
       ${reportField('Dimensiones',`${d.length} × ${d.width} × ${d.height} m`)}${reportField('Volumen',nf.format(geometry.volume)+' m³')}${reportField('Área envolvente',nf.format(geometry.totalArea)+' m²')}
       ${reportField('Temperatura interior',d.insideTemp+' °C')}${reportField('Temperatura exterior',d.outsideTemp+' °C')}${reportField('Temperatura suelo',soilTemp+' °C')}
@@ -938,7 +949,7 @@ function renderReport() {
       ${reportField('Temperaturas',`${d.productInTemp} a ${d.productOutTemp} °C`)}
       ${reportField('Punto de congelación',d.freezingPoint+' °C')}${reportField('Tiempo objetivo',d.productHours+' h')}${reportField('Empaque',d.packagingPct+' %')}
     </div></section>
-    <section class="report-section"><h2>4. Desglose de cargas</h2><table class="report-table"><thead><tr><th>Partida</th><th>Energía diaria</th><th>Participación</th><th>Capacidad equivalente*</th></tr></thead><tbody>${r.loads.map(l=>`<tr><td>${l.label}</td><td>${nf.format(l.energy)} kWh/día</td><td>${nf.format(l.percent)}%</td><td>${nf.format(l.energy/d.runtimeHours)} kW</td></tr>`).join('')}<tr><td><strong>Total</strong></td><td><strong>${nf.format(r.totalEnergy)} kWh/día</strong></td><td>100%</td><td><strong>${nf.format(r.capacityBeforeMargin)} kW</strong></td></tr></tbody></table><div class="report-note">*Capacidad equivalente calculada con ${d.runtimeHours} horas de operación. La simultaneidad y los ciclos reales deben revisarse durante el diseño detallado.</div></section>
+    <section class="report-section"><h2>4. Desglose de cargas</h2><table class="report-table"><thead><tr><th>Partida</th><th>Energía diaria</th><th>Participación</th><th>Capacidad equivalente*</th></tr></thead><tbody>${r.loads.map(l=>`<tr><td>${l.label}</td><td>${nf.format(l.energy)} kWh/día</td><td>${nf.format(l.percent)}%</td><td>${operatingHours > 0 ? nf.format(l.energy/operatingHours) : '—'} kW</td></tr>`).join('')}<tr><td><strong>Total</strong></td><td><strong>${nf.format(r.totalEnergy)} kWh/día</strong></td><td>100%</td><td><strong>${nf.format(r.capacityBeforeMargin)} kW</strong></td></tr></tbody></table><div class="report-note">*Capacidad equivalente calculada con ${nf.format(operatingHours)} horas de operación. La simultaneidad y los ciclos reales deben revisarse durante el diseño detallado.</div></section>
     <section class="report-section"><h2>5. Sistema preliminar</h2><div class="report-grid">${reportField('Refrigerante',d.refrigerant)}${reportField('Configuración',d.systemType)}${reportField('Evaporación',d.evapTemp+' °C')}${reportField('Condensación',d.condTemp+' °C')}${reportField('Lift térmico',nf.format(factors.lift)+' K')}${reportField('COP desempeño',nf.format(r.estimatedCop))}${reportField('Compresor eléctrico',nf.format(compressorKwhDay)+' kWh/día')}${reportField('Eléctrico directo',nf.format(directElectricKwhDay)+' kWh/día')}${reportField('Costo mensual',money.format(r.monthlyCost))}</div></section>
     <section class="report-section"><h2>6. Observaciones</h2>${buildWarnings(r).map(w=>`<div class="report-note"><strong>${w.title}:</strong> ${w.text}</div>`).join('')}</section>`;
 }
@@ -1010,14 +1021,13 @@ function initializeEvents() {
   $('#addScenarioButton').addEventListener('click', () => addScenario(`Escenario ${scenarios.length + 1}`));
   $('#clearScenariosButton').addEventListener('click', () => { scenarios=[];localStorage.removeItem('frigocalc_scenarios');renderScenarios();showToast('Escenarios eliminados.'); });
   $('#generateScenariosButton').addEventListener('click', () => {
-    if (!lastResult) runCalculation();
+    if (!runCalculation({ revealResults: false })) return;
     scenarios=[]; addScenario('Base');
     addScenario('Mayor aislamiento',{wallU:num('#wallU')*.75,roofU:num('#roofU')*.75,floorU:num('#floorU')*.8});
     addScenario('Puerta rápida',{doorProtection:.35});
     addScenario('22 horas de operación',{runtimeHours:22});
   });
   $$('.scenario-template').forEach(btn => btn.addEventListener('click', () => {
-    if (!lastResult) runCalculation();
     const type=btn.dataset.scenario;
     if(type==='panel') addScenario('Mayor aislamiento',{wallU:num('#wallU')*.75,roofU:num('#roofU')*.75,floorU:num('#floorU')*.8});
     if(type==='door') addScenario('Puerta rápida',{doorProtection:.35});
