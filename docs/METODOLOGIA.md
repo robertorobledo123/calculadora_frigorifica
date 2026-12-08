@@ -107,6 +107,8 @@ Usa inventario promedio almacenado, no masa entrante diaria.
 
 ### Capacidad y consumo
 
+Ingresa las horas diarias disponibles antes del deshielo. El motor descuenta una sola vez los minutos de deshielo, goteo y retardo por evento, más las horas de paro adicional cuando correspondan. Por ejemplo, con 20 h disponibles y cuatro deshielos de 30 min quedan 18 h útiles. Si las paradas igualan o superan las horas disponibles, el horario es inviable y se bloquea la selección.
+
 - Energía térmica diaria: suma de cargas, `kWh/dia`.
 - Carga promedio: `energia / 24`, `kW`.
 - Capacidad por energía diaria: `energia / horas_netas`.
