@@ -542,7 +542,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
     </form>
   </dialog>
 
-  <script src="calc-engine.js"></script>
+  <script src="calc-engine.js?v=6f501a426614"></script>
   <script>
 'use strict';
 
@@ -929,7 +929,6 @@ function saveCurrentProject() {
 
 function renderProjects() {
   const projects = safeParseStorage('frigocalc_projects', []).map(migrateProject);
-  localStorage.setItem('frigocalc_projects', JSON.stringify(projects));
   const grid = $('#projectGrid');
   if (!projects.length) {
     grid.innerHTML = `<div class="panel empty-state" style="grid-column:1/-1"><div class="empty-icon">▣</div><h3>No hay proyectos guardados</h3><p>Guarda el proyecto actual para verlo aquí.</p></div>`;
@@ -1121,8 +1120,9 @@ function initializeEvents() {
 }
 
 function init() {
+  initializeEvents();
   const savedTheme = localStorage.getItem('frigocalc_theme'); if (savedTheme) document.documentElement.dataset.theme = savedTheme;
-  populateProductSelect(); renderProductTable(); renderScenarios(); renderProjects(); initializeEvents(); showStep(1); updateLiveSummary();
+  populateProductSelect(); renderProductTable(); renderScenarios(); renderProjects(); showStep(1); updateLiveSummary();
   const saved = localStorage.getItem('frigocalc_last_result');
   if (saved) {
     try { lastResult = JSON.parse(saved); lastResult.data = FrigoCalcEngine.migrateData ? FrigoCalcEngine.migrateData(lastResult.data || {}) : lastResult.data; applyData(lastResult.data); renderResults(lastResult); renderOverview(lastResult); $('#resultsSection').classList.remove('hidden'); $('#liveCapacity').textContent=`${nf.format(lastResult.requiredCapacity)} kW`; } catch { /* ignore corrupt local data */ }
