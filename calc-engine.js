@@ -121,6 +121,14 @@
     };
   }
 
+  function insulationU(thicknessMm, conductivity, catalogU) {
+    if (thicknessMm !== null && (!Number.isFinite(thicknessMm) || thicknessMm <= 0)) return null;
+    if (conductivity === null) return Number.isFinite(catalogU) && catalogU > 0 ? catalogU : null;
+    if (!Number.isFinite(conductivity) || conductivity <= 0 || thicknessMm === null) return null;
+    const u = conductivity * 1000 / thicknessMm;
+    return Number.isFinite(u) && u > 0 ? u : null;
+  }
+
   function transmissionLoad(data) {
     const g = geometry(data);
     const insideTemp = finite(data.insideTemp);
@@ -659,6 +667,7 @@
     dryAirDensity,
     normalizeDoors,
     geometry,
+    insulationU,
     transmissionLoad,
     airState,
     infiltrationVolumeByDoor,
