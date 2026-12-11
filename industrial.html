@@ -170,7 +170,7 @@
             </div>
             <hr />
             <div class="form-grid four">
-              <label for="infiltrationMethod">Método infiltración<select id="infiltrationMethod"><option value="door">Puerta y flotación</option><option value="airChanges">Renovaciones por día</option><option value="measuredVolume">Volumen medido</option></select></label>
+              <label for="infiltrationMethod">Método infiltración<select id="infiltrationMethod"><option value="door">Puerta · intercambio ASHRAE</option><option value="airChanges">Renovaciones por día</option><option value="measuredVolume">Volumen medido</option></select></label>
               <label for="insideTemp">Temp. interior <span class="help">°C</span><input id="insideTemp" type="number" value="-18" /></label>
               <label for="outsideTemp">Temp. exterior <span class="help">°C</span><input id="outsideTemp" type="number" value="32" /></label>
               <label for="insideRH">HR interior <span class="help">%</span><input id="insideRH" type="number" min="0" max="100" value="85" /></label>
@@ -179,7 +179,7 @@
               <label for="atmosphericPressureKPa">Presión directa <span class="help">kPa</span><input id="atmosphericPressureKPa" type="number" min="0" value="0" /></label>
               <label for="trafficMultiplier">Multiplicador tráfico<input id="trafficMultiplier" type="number" min="0" value="1" step="0.1" /></label>
               <label for="trafficType">Tipo tráfico<select id="trafficType"><option>personas</option><option>carros</option><option>montacargas</option></select></label>
-              <label for="maxSimultaneousDoors">Puertas simultáneas<input id="maxSimultaneousDoors" type="number" min="1" value="1" /></label>
+              <label for="maxSimultaneousDoors">Puertas simultáneas (informativo)<input id="maxSimultaneousDoors" type="number" min="1" value="1" /><small class="help">La energía diaria suma el tiempo de apertura de cada puerta.</small></label>
               <label for="airChangesPerDay">Renovaciones/día<input id="airChangesPerDay" type="number" min="0" value="1" /></label>
               <label for="measuredInfiltrationM3Day">Volumen medido <span class="help">m³/día</span><input id="measuredInfiltrationM3Day" type="number" min="0" value="500" /></label>
               <label for="length">Largo recinto <span class="help">m</span><input id="length" type="number" min="0" value="20" /></label>
@@ -223,7 +223,7 @@
     </main>
   </div>
 
-  <script src="calc-engine.js"></script>
+  <script src="calc-engine.js?v=20261210-door-exchange"></script>
   <script src="industrial-engine.js"></script>
   <script>
 'use strict';
@@ -330,6 +330,8 @@ function calculate(){
   if(errors.length){
     $('#errorSummary').classList.remove('hidden');
     $('#errorSummary').innerHTML = `<strong>Revisa los datos:</strong><br>${errors.join('<br>')}`;
+    lastResult = null;
+    return null;
   } else {
     $('#errorSummary').classList.add('hidden');
   }
@@ -337,10 +339,11 @@ function calculate(){
   lastResult = { schemaVersion:2, data, result, infiltration, savedAt:new Date().toISOString() };
   localStorage.setItem('frigocalc_industrial_last_result', JSON.stringify(lastResult));
   renderResult(result, infiltration);
+  return lastResult;
 }
 
 function saveProject(duplicate=false){
-  if(!lastResult) calculate();
+  if(!calculate()) return;
   const projects = JSON.parse(localStorage.getItem('frigocalc_industrial_projects') || '[]');
   const record = { ...lastResult, id:crypto.randomUUID(), savedAt:new Date().toISOString(), name: duplicate ? `${lastResult.data.projectName} copia` : lastResult.data.projectName };
   projects.unshift(record);
@@ -359,8 +362,7 @@ function loadProject(id){
   const project = projects.find(item => item.id === id);
   if(!project) return;
   applyData(project.data);
-  lastResult = project;
-  renderResult(project.result, project.infiltration || FrigoCalcEngine.infiltrationLoad(project.data));
+  calculate();
   switchPage('calculator');
 }
 
@@ -372,7 +374,7 @@ function applyData(data){
 }
 
 function exportJson(){
-  if(!lastResult) calculate();
+  if(!calculate()) return;
   const blob = new Blob([JSON.stringify(lastResult,null,2)], { type:'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -415,9 +417,10 @@ function init(){
     calculate();
   });
   const saved = localStorage.getItem('frigocalc_industrial_last_result');
-  if(saved){ try{ const parsed = JSON.parse(saved); applyData(parsed.data); lastResult = parsed; renderResult(parsed.result, parsed.infiltration || FrigoCalcEngine.infiltrationLoad(parsed.data)); } catch { /* ignore */ } }
+  if(saved){ try{ const parsed = JSON.parse(saved); applyData(parsed.data); calculate(); } catch { /* ignore */ } }
 }
 init();
   </script>
 </body>
 </html>
+
