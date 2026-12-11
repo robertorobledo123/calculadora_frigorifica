@@ -1,6 +1,6 @@
 # Metodología
 
-Versión del motor: `2026.06-industrial-ready`.
+Versión del motor: `2026.12-door-exchange`.
 
 Esta aplicación entrega cálculos preliminares. La selección final de equipos requiere software o datos certificados del fabricante.
 
@@ -58,20 +58,37 @@ Presión:
 
 ### Infiltración
 
-Métodos:
+Para puertas con intercambio natural y apertura cíclica se usa Gosney–Olama, según ASHRAE Handbook—Refrigeration, capítulo 24, ecuaciones 14–17 (SI), y la formulación de cámaras de EnergyPlus:
 
-1. Puerta y flotación:
-   `V = A v segundos_abierta factor_proteccion multiplicador_trafico`
-2. Renovaciones:
-   `V = volumen_recinto x renovaciones_dia`
-3. Volumen medido:
-   `V = m3/dia introducidos`
+- [ASHRAE, cargas de instalaciones frigoríficas](https://handbook.ashrae.org/Handbooks/R26/SI/r26_ch24/r26_ch24_si.aspx)
+- [EnergyPlus, Engineering Reference, Refrigeration Equipment](https://energyplus.net/assets/nrel_custom/pdfs/pdfs_v25.1.0/EngineeringReference.pdf), sección de infiltración de walk-ins, ecuaciones 18.160–18.163.
 
-Energía:
+`Fm = [2 / (1 + (rho_pesado / rho_ligero)^(1/3))]^1.5`
 
-`Q = masa_aire_seco x (h_exterior - h_interior) / 3600`
+`m_dot = 0.221 A rho_pesado sqrt(1 - rho_ligero/rho_pesado) sqrt(g H) Fm`
 
-Se reportan volumen, masa de aire seco, diferencia de entalpía, energía sensible, latente y total.
+`masa_diaria = m_dot segundos_abierta Df factor_paso factor_trafico_puerta factor_trafico_global`
+
+- `A`: área de puerta en m²; `H`: altura en m; `g=9.81 m/s²`.
+- `0.221`: coeficiente de intercambio de la ecuación SI citada, adimensional.
+- `rho`: kg de aire seco/m³, consistentes con la entalpía en kJ/kg de aire seco y EnergyPlus; `m_dot`: kg de aire seco/s a flujo establecido.
+- `Df=0.8` para aperturas cíclicas con diferencia de temperatura >=11 K; `Df=1.1` para diferencias menores. Fuente: ASHRAE, apartado de factor de flujo de puertas. No es un coeficiente de descarga de un orificio.
+- Se ordenan las densidades para representar ambos sentidos del intercambio. La carga frigorífica neta se limita a diferencias de entalpía positivas.
+- El factor de paso es la fracción restante `(1-E)`, no la eficacia `E`. Se conservan los valores de protección de los proyectos previos (por ejemplo 0.72 significa reducción de 28%); son supuestos configurados, no eficacias certificadas de cortinas.
+- Cada puerta aporta su tiempo diario completo. El máximo de puertas simultáneas no reduce la suma de energía diaria; esa concurrencia requeriría otro análisis de potencia pico y flujo cruzado.
+- El multiplicador global de tráfico se aplica una sola vez. Un multiplicador específico de puerta, si existe, se aplica adicionalmente.
+- No representa viento, diferencias de presión mecánica ni flujo cruzado por varias aberturas. En esos casos se requiere volumen medido o un estudio específico.
+
+Otros métodos conservados:
+
+- Renovaciones: `V = volumen_recinto x renovaciones_dia x factor_trafico_global`.
+- Volumen medido: `V = m3/dia introducidos x factor_trafico_global` (a condiciones exteriores).
+
+`Q = masa_aire_seco x max(0, h_exterior - h_interior) / 3600`, en kWh/día.
+
+Se reportan volumen exterior, masa de aire seco, diferencia de entalpía, energía sensible, latente y total. Para el desglose sensible se usa `(1.006 + 1.86 W_interior) DeltaT`, limitado entre cero y la carga neta; latente es el resto. Así el desglose suma exactamente el total, incluso con enfriamiento o secado compensatorio. No incluye calor adicional por congelación del condensado.
+
+Ejemplo de verificación: cámara de 3 × 3 × 2.44 m a 0 °C/85% HR, exterior a 40 °C/70% HR, altitud 1650 m; puerta 1.2 × 2.2 m, 30 aperturas de 1 min/día y factor de paso 0.72: **44.9649 kWh/día** de infiltración. Se valida además el ejemplo de ASHRAE con A=7.431 m², H=3.048 m, densidades 1.41 y 1.25 kg/m³ y diferencia de entalpía 38.2 kJ/kg: aproximadamente 158.1 kW a flujo establecido.
 
 ### Producto
 
@@ -88,6 +105,8 @@ Congelación parcial:
 `Q_latente = m L (fraccion_final - fraccion_inicial)`
 
 El modo parcial evita saltos al cruzar mínimamente el punto de congelación.
+
+Si hay producto entrante que se está enfriando, su temperatura final no puede ser menor que la del aire del recinto. La igualdad se permite como límite de equilibrio para la energía, con aviso de que no garantiza alcanzar ese valor en tiempo finito.
 
 ### Empaque
 
@@ -178,3 +197,8 @@ No usa temperatura de condensación ficticia. Métodos válidos:
 ### Dos etapas
 
 No usa factores arbitrarios. Usa COP introducido, capacidad/potencia de catálogo o datos de etapas alta/baja.
+
+
+## Resultados y proyectos guardados
+
+Los datos existentes conservan su `schemaVersion`. La nueva versión del motor recalcula proyectos y escenarios a partir de sus entradas; no presenta resultados de versiones anteriores como vigentes. Los casos incompatibles se conservan y se marcan para revisión. Al editar datos se ocultan los resultados anteriores hasta recalcular. La comparación usa un escenario base fijo, seleccionable, independiente del último cálculo.

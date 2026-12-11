@@ -121,16 +121,49 @@ run('respiracion usa inventario almacenado', () => {
   approx(result.energy, 20 * 5 * 24 / 1000, 1e-12, 'respiracion kWh/dia');
 });
 
-run('infiltracion por puerta reporta volumen, masa, entalpia, sensible y latente', () => {
-  const data = { doorWidth: 1, doorHeight: 2, doorOpenings: 10, doorMinutes: 1, doorProtection: 0.5, maxSimultaneousDoors: 1, trafficMultiplier: 1, insideTemp: 0, outsideTemp: 30, insideRH: 80, outsideRH: 50, atmosphericPressureKPa: 101.325 };
-  const result = engine.infiltrationLoad(data);
-  const velocityMS = 0.5 * Math.sqrt(2 * 9.81 * 2 * 30 / 273.15);
-  const volumeM3Day = 2 * velocityMS * 600 * 0.5;
-  const massKgDay = volumeM3Day * dryDensity(30, 50, 101.325);
-  const expected = massKgDay * Math.max(0, enthalpy(30, 50, 101.325) - enthalpy(0, 80, 101.325)) / 3600;
-  approx(result.infiltratedVolume, volumeM3Day, 1e-9, 'volumen m3/dia');
-  approx(result.massDryAir, massKgDay, 1e-9, 'masa aire seco kg/dia');
-  approx(result.energy, expected, 1e-9, 'infiltracion kWh/dia');
+run('caudal de puerta reproduce el ejemplo publicado de ASHRAE', () => {
+  // ASHRAE Refrigeration ch. 24, example 2 (SI): A=7.431 m²,
+  // H=3.048 m, rho_r=1.41, rho_i=1.25 kg/m³, dh=38.2 kJ/kg.
+  const kw = engine.doorwayDryAirFlow(7.431, 3.048, 1.41, 1.25) * 38.2;
+  approx(kw, 158.1, 0.1, 'carga a flujo establecido kW');
+  approx(engine.doorwayDryAirFlow(2, 2, 1.2, 1.2), 0);
+  approx(engine.doorwayDryAirFlow(0, 2, 1.3, 1.1), 0);
+});
+
+function reviewedRoom() {
+  return { ...baseData(), length:3, width:3, height:2.44,
+    insideTemp:0, outsideTemp:40, soilTemp:25, insideRH:85, outsideRH:70,
+    wallU:0.29, roofU:0.29, floorU:0.3, doorProtection:0.72, altitudeM:1650,
+    dailyProductMass:100, inventoryMass:1000, productOutTemp:0, productHours:20,
+    peopleCount:1, peopleHours:2, peopleWatts:270, lightingHours:2,
+    fanWatts:250, pumpWatts:0, auxiliaryWatts:0, defrostKw:2, defrostMinutes:20,
+    evapTemp:-7, condTemp:50 };
+}
+
+run('camara revisada reproduce el calculo independiente de 4.50 kW', () => {
+  const result = engine.calculate(reviewedRoom());
+  approx(result.air.energy, 44.9649, 0.001, 'infiltracion kWh/dia');
+  approx(result.totalEnergy, 69.5191, 0.001, 'energia diaria');
+  approx(result.requiredCapacity, 4.49829, 0.0001, 'capacidad kW');
+  approx(result.air.sensible + result.air.latent, result.air.energy, 1e-9);
+  approx(result.air.massDryAir, result.air.infiltratedVolume * dryDensity(40,70,result.air.pressureKPa), 1e-9);
+});
+
+run('trafico global se aplica una vez y no descuenta aperturas de otras puertas', () => {
+  const data = reviewedRoom();
+  const base = engine.infiltrationLoad(data).energy;
+  approx(engine.infiltrationLoad({...data, trafficMultiplier:2}).energy, base*2, 1e-9);
+  approx(engine.infiltrationLoad({...data, doorOpenings:0}).energy, 0);
+  approx(engine.infiltrationLoad({...data, doorProtection:0}).energy, 0);
+  const door = {width:1.2,height:2.2,openingsPerDay:30,minutesOpen:1,protectionFactor:0.72};
+  approx(engine.infiltrationLoad({...data, doors:[door,door], maxSimultaneousDoors:1}).energy,base*2,1e-9);
+  approx(engine.infiltrationLoad({...data, doors:[{...door,trafficMultiplier:1.5}], trafficMultiplier:2}).energy,base*3,1e-9);
+});
+
+run('producto no puede enfriarse por debajo del aire de la camara', () => {
+  assert.deepEqual(engine.validateData(reviewedRoom()), []);
+  assert.ok(engine.validateData({...reviewedRoom(), productOutTemp:-18}).some(e=>e.includes('temperatura final del producto')));
+  assert.ok(!engine.validateData({...reviewedRoom(), dailyProductMass:0, productOutTemp:-18}).some(e=>e.includes('temperatura final del producto')));
 });
 
 run('cero diferencia de entalpia produce cero infiltracion', () => {
@@ -216,3 +249,4 @@ run('migracion conserva proyectos anteriores', () => {
   assert.equal(migrated.data.inventoryMass, 1000);
   assert.equal(migrated.data.auxiliaryWatts, 100);
 });
+

@@ -356,7 +356,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
                   </div>
 
                   <div class="subsection">
-                    <h3>Puerta principal e infiltración</h3>
+                    <h3>Puerta principal e infiltración</h3><p class="help">Intercambio natural por apertura cíclica (ASHRAE). La protección representa la fracción de aire que pasa; debe confirmarse según la cortina y el tráfico. No incluye viento ni extracción forzada.</p>
                     <div class="form-grid four">
                       <label>Ancho puerta <span>m</span><input id="doorWidth" type="number" min="0" step="0.1" value="1.2" /></label>
                       <label>Alto puerta <span>m</span><input id="doorHeight" type="number" min="0" step="0.1" value="2.2" /></label>
@@ -452,7 +452,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
               <div class="summary-stats">
                 <div><span>Volumen</span><strong id="summaryVolume">240 m³</strong></div>
                 <div><span>Área envolvente</span><strong id="summaryArea">—</strong></div>
-                <div><span>ΔT diseño</span><strong id="summaryDelta">56 K</strong></div>
+                <div><span>ΔT con sol</span><strong id="summaryDelta">56 K</strong></div>
                 <div><span>Producto</span><strong id="summaryProduct">1,000 kg/día</strong></div>
               </div>
               <hr />
@@ -465,6 +465,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
             </aside>
           </div>
 
+          <div id="calculationErrors" class="info-banner hidden" role="alert"></div>
           <section class="results-section hidden" id="resultsSection">
             <div class="results-heading"><div><span class="eyebrow">RESULTADOS</span><h2>Capacidad frigorífica recomendada</h2></div><div><button class="btn secondary" id="addScenarioButton">Añadir como escenario</button><button class="btn primary" data-go="report">Generar reporte</button></div></div>
             <div class="result-hero">
@@ -498,7 +499,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
           <div class="panel scenario-panel">
             <div class="panel-head"><div><span class="eyebrow">COMPARATIVA</span><h2>Resultados</h2></div><button class="text-btn" id="clearScenariosButton">Limpiar</button></div>
             <div class="empty-state" id="scenarioEmpty"><div class="empty-icon">⇄</div><h3>No hay escenarios</h3><p>Ejecuta primero el cálculo base y añade alternativas.</p></div>
-            <div class="table-scroll hidden" id="scenarioTableWrap"><table><thead><tr><th>Escenario</th><th>Capacidad</th><th>Energía diaria</th><th>Consumo mensual</th><th>Costo mensual</th><th>Diferencia</th></tr></thead><tbody id="scenarioTableBody"></tbody></table></div>
+            <div class="table-scroll hidden" id="scenarioTableWrap"><table><thead><tr><th>Escenario</th><th>Capacidad</th><th>Energía diaria</th><th>Consumo mensual</th><th>Costo mensual</th><th>Diferencia frente a base</th><th>Referencia</th></tr></thead><tbody id="scenarioTableBody"></tbody></table></div>
           </div>
         </section>
 
@@ -542,7 +543,7 @@ dialog{border:0;padding:0;border-radius:18px;background:transparent;color:var(--
     </form>
   </dialog>
 
-  <script src="calc-engine.js?v=6f501a426614"></script>
+  <script src="calc-engine.js?v=20261210-door-exchange"></script>
   <script>
 'use strict';
 
@@ -599,13 +600,16 @@ function normalizeProduct(product) {
   };
 }
 function migrateProject(record) {
-  return FrigoCalcEngine.migrateProjectRecord ? FrigoCalcEngine.migrateProjectRecord(record) : record;
+  const migrated = FrigoCalcEngine.migrateProjectRecord(record);
+  const errors = FrigoCalcEngine.validateData(migrated.data);
+  return { ...migrated, errors, result: errors.length ? null : calculateFromData(migrated.data) };
 }
 
 let products = [...PRODUCTS, ...safeParseStorage('frigocalc_custom_products', [])].map(normalizeProduct);
 let currentStep = 1;
 let lastResult = null;
 let scenarios = safeParseStorage('frigocalc_scenarios', []);
+let scenarioBaseId = localStorage.getItem('frigocalc_scenario_base');
 let toastTimer;
 
 const CATEGORY_COLORS = ['#0783c5','#36a5d8','#38a879','#e39a28','#7259c6','#d85d73','#5a7d93'];
@@ -636,7 +640,10 @@ function switchPage(pageId) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (pageId === 'projects') renderProjects();
   if (pageId === 'scenarios') renderScenarios();
-  if (pageId === 'report') renderReport();
+  if (pageId === 'report') {
+    if (!lastResult) runCalculation({ revealResults: false });
+    renderReport();
+  }
 }
 
 function showStep(step) {
@@ -758,10 +765,29 @@ function validateData(data) {
   return FrigoCalcEngine.validateData(data);
 }
 
+function invalidateCalculation() {
+  lastResult = null;
+  $('#resultsSection').classList.add('hidden');
+  $('#liveCapacity').textContent = 'Pendiente';
+  $('#liveCapacity').nextElementSibling.textContent = 'Datos modificados: pulsa Calcular';
+  $('#overviewCapacity').textContent = 'Pendiente';
+  $('#overviewCapacityAlt').textContent = 'Recalcula con los datos actuales';
+  ['overviewEnergy','overviewDominant','overviewDominantPct','overviewCost','overviewCop'].forEach(id => $('#' + id).textContent = '—');
+  $('#overviewChartWrap').classList.add('hidden');
+  $('#overviewEmpty').classList.remove('hidden');
+  renderReport();
+}
+
 function runCalculation({ revealResults = true } = {}) {
   const data = collectData();
   const errors = validateData(data);
-  if (errors.length) { showToast(errors[0]); return null; }
+  $('#calculationErrors').classList.toggle('hidden', !errors.length);
+  if (errors.length) {
+    invalidateCalculation();
+    $('#calculationErrors').textContent = errors.join(' ');
+    showToast(errors[0]);
+    return null;
+  }
 
   const result = calculateFromData(data);
   lastResult = result;
@@ -811,6 +837,7 @@ function buildWarnings(result) {
   const product = loads.find(x => x.key === 'product');
   const transmission = loads.find(x => x.key === 'transmission');
   const list = [];
+  if (data.dailyProductMass > 0 && data.productInTemp > data.productOutTemp && data.productOutTemp === data.insideTemp) list.push({ title:'Temperatura final ideal', text:'El producto solo se aproxima a la temperatura del aire. Confirma el tiempo de enfriamiento y el diferencial necesario para alcanzar la temperatura objetivo.' });
   if (infiltration.percent > 30) list.push({ title:'Infiltración elevada', text:`Representa ${nf.format(infiltration.percent)}% de la carga. Evalúa puerta rápida, antecámara o menor tiempo de apertura.` });
   else list.push({ good:true, title:'Infiltración controlada', text:`Su participación es ${nf.format(infiltration.percent)}% de la energía diaria.` });
   if (product.percent > 50) list.push({ title:'Carga de producto dominante', text:'La capacidad depende fuertemente de la rotación y del tiempo objetivo. Confirma masa y temperatura de entrada.' });
@@ -897,7 +924,7 @@ function addScenario(name, overrides = {}) {
   const errors = validateData(data);
   if (errors.length) { showToast(errors[0]); return; }
   const result = calculateFromData(data);
-  scenarios.push({ id:crypto.randomUUID(), name, overrides, result });
+  scenarios.push({ id:crypto.randomUUID(), name, overrides, data, result });
   localStorage.setItem('frigocalc_scenarios', JSON.stringify(scenarios));
   renderScenarios();
   showToast(`Escenario “${name}” añadido.`);
@@ -909,11 +936,22 @@ function renderScenarios() {
   empty.classList.toggle('hidden', scenarios.length > 0);
   wrap.classList.toggle('hidden', scenarios.length === 0);
   if (!scenarios.length) return;
-  const base = scenarios.find(s => s.name === 'Base')?.result.requiredCapacity || lastResult?.requiredCapacity || scenarios[0].result.requiredCapacity;
-  $('#scenarioTableBody').innerHTML = scenarios.map(s => {
-    const diff = base ? (s.result.requiredCapacity/base - 1)*100 : 0;
-    return `<tr><td><strong>${s.name}</strong><small>${s.result.data.applicationType}</small></td><td>${nf.format(s.result.requiredCapacity)} kW</td><td>${nf.format(s.result.totalEnergy)} kWh</td><td>${nf.format(s.result.monthlyConsumption)} kWh</td><td>${money.format(s.result.monthlyCost)}</td><td class="${diff <= 0 ? 'positive':'negative'}">${diff>0?'+':''}${nf.format(diff)}%</td></tr>`;
+  // Recalculate from stored inputs so old engine results cannot mix with new ones.
+  const rows = scenarios.map(s => ({ ...s, ...migrateProject({ data:s.data || s.result?.data || {} }) }));
+  const valid = rows.filter(s => s.result);
+  const base = valid.find(s => s.id === scenarioBaseId) || valid.find(s => s.name === 'Base') || valid[0];
+  scenarioBaseId = base?.id || null;
+  if (scenarioBaseId) localStorage.setItem('frigocalc_scenario_base', scenarioBaseId);
+  $('#scenarioTableBody').innerHTML = rows.map(s => {
+    const label = `<strong>${escapeHtml(s.name)}</strong><small>${escapeHtml(s.data.applicationType || '')}</small>`;
+    if (!s.result) return `<tr><td>${label}</td><td colspan="6">Requiere revisión: ${escapeHtml(s.errors.join(' '))}</td></tr>`;
+    const diff = base?.result.requiredCapacity > 0 ? (s.result.requiredCapacity / base.result.requiredCapacity - 1) * 100 : null;
+    return `<tr><td>${label}</td><td>${nf.format(s.result.requiredCapacity)} kW</td><td>${nf.format(s.result.totalEnergy)} kWh/día</td><td>${nf.format(s.result.monthlyConsumption)} kWh</td><td>${money.format(s.result.monthlyCost)}</td><td class="${diff <= 0 ? 'positive':'negative'}">${diff === null ? '—' : (diff > 0 ? '+' : '') + nf.format(diff) + '%'}</td><td>${s.id === scenarioBaseId ? 'Base' : `<button class="text-btn" data-base-scenario="${escapeHtml(s.id)}">Usar como base</button>`}</td></tr>`;
   }).join('');
+  $$('[data-base-scenario]').forEach(button => button.addEventListener('click', () => {
+    scenarioBaseId = button.dataset.baseScenario;
+    renderScenarios();
+  }));
 }
 
 function saveCurrentProject() {
@@ -946,8 +984,7 @@ function loadProject(id) {
   const project = projects.find(p => p.id === id);
   if (!project) return;
   applyData(project.data);
-  lastResult = project.result || null;
-  if (lastResult) { renderResults(lastResult); renderOverview(lastResult); $('#resultsSection').classList.remove('hidden'); }
+  runCalculation({ revealResults: false });
   switchPage('calculator');
   showToast('Proyecto cargado.');
 }
@@ -1010,7 +1047,7 @@ function renderReport() {
     <section class="report-section"><h2>2. Condiciones de diseño</h2><div class="report-grid">
       ${reportField('Dimensiones',`${d.length} × ${d.width} × ${d.height} m`)}${reportField('Volumen',nf.format(geometry.volume)+' m³')}${reportField('Área envolvente',nf.format(geometry.totalArea)+' m²')}
       ${reportField('Temperatura interior',d.insideTemp+' °C')}${reportField('Temperatura exterior',d.outsideTemp+' °C')}${reportField('Temperatura suelo',soilTemp+' °C')}
-      ${insulationReport(d)}${reportField('U puerta',doorU+' W/m²K')}${reportField('Presión cálculo',nf.format(pressureKPa)+' kPa')}
+      ${insulationReport(d)}${reportField('U puerta',doorU+' W/m²K')}${reportField('Presión cálculo',nf.format(pressureKPa)+' kPa')}${reportField('Infiltración','Intercambio natural ASHRAE · apertura cíclica')}${reportField('Aire exterior infiltrado',nf.format(r.air.infiltratedVolume)+' m³/día')}
     </div></section>
     <section class="report-section"><h2>3. Producto y operación</h2><div class="report-grid">
       ${reportField('Producto',d.productName)}${reportField('Masa diaria',nf.format(dailyProductMass)+' kg/día')}${reportField('Inventario',nf.format(inventoryMass)+' kg')}${reportField('Fuente producto',d.productSource || PRELIMINARY_SOURCE)}
@@ -1070,7 +1107,9 @@ function initializeEvents() {
   $('#productSearch').addEventListener('input', e => renderProductTable(e.target.value));
   $('#menuButton').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
   $('#themeButton').addEventListener('click', () => { const dark=document.documentElement.dataset.theme==='dark'; document.documentElement.dataset.theme=dark?'light':'dark'; localStorage.setItem('frigocalc_theme', dark?'light':'dark'); });
-  $('#calcForm').addEventListener('input', updateLiveSummary);
+  $('#calcForm').addEventListener('input', () => { updateLiveSummary(); invalidateCalculation(); });
+  $('#calcForm').addEventListener('change', () => { updateLiveSummary(); invalidateCalculation(); });
+  $('#projectName').addEventListener('input', invalidateCalculation);
   $('#saveProjectButton').addEventListener('click', saveCurrentProject);
   $('#saveProjectPageButton').addEventListener('click', saveCurrentProject);
   $('#printReportButton').addEventListener('click', () => {
@@ -1085,11 +1124,11 @@ function initializeEvents() {
   $('#importProductsButton').addEventListener('click', () => $('#productImportInput').click());
   $('#productImportInput').addEventListener('change', async e => { if (e.target.files[0]) await importCustomProducts(e.target.files[0]); e.target.value=''; });
   $('#customProductForm').addEventListener('submit', handleCustomProduct);
-  $('#addScenarioButton').addEventListener('click', () => addScenario(`Escenario ${scenarios.length + 1}`));
-  $('#clearScenariosButton').addEventListener('click', () => { scenarios=[];localStorage.removeItem('frigocalc_scenarios');renderScenarios();showToast('Escenarios eliminados.'); });
+  $('#addScenarioButton').addEventListener('click', () => addScenario(collectData().projectName));
+  $('#clearScenariosButton').addEventListener('click', () => { scenarios=[];scenarioBaseId=null;localStorage.removeItem('frigocalc_scenario_base');localStorage.removeItem('frigocalc_scenarios');renderScenarios();showToast('Escenarios eliminados.'); });
   $('#generateScenariosButton').addEventListener('click', () => {
     if (!runCalculation({ revealResults: false })) return;
-    scenarios=[]; addScenario('Base');
+    scenarios=[]; scenarioBaseId=null; addScenario('Base');
     addScenario('Mayor aislamiento',improvedInsulation());
     addScenario('Puerta rápida',{doorProtection:.35});
     addScenario('22 horas de operación',{runtimeHours:22});
@@ -1104,7 +1143,7 @@ function initializeEvents() {
   $('#importProjectButton').addEventListener('click', () => $('#projectFileInput').click());
   $('#projectFileInput').addEventListener('change', async e => {
     const file=e.target.files[0]; if(!file)return;
-    try{const parsed=JSON.parse(await file.text()); if(!parsed.data)throw new Error(); applyData(parsed.data);lastResult=parsed.result||null;if(lastResult){renderResults(lastResult);renderOverview(lastResult);$('#resultsSection').classList.remove('hidden');}switchPage('calculator');showToast('Proyecto importado.');}catch{showToast('El archivo no tiene un formato válido.');}
+    try{const parsed=JSON.parse(await file.text()); if(!parsed.data)throw new Error(); applyData(FrigoCalcEngine.migrateData(parsed.data));runCalculation({ revealResults: false });switchPage('calculator');showToast('Proyecto importado.');}catch{showToast('El archivo no tiene un formato válido.');}
     e.target.value='';
   });
   const setCalculationMode = mode => {
@@ -1125,7 +1164,7 @@ function init() {
   populateProductSelect(); renderProductTable(); renderScenarios(); renderProjects(); showStep(1); updateLiveSummary();
   const saved = localStorage.getItem('frigocalc_last_result');
   if (saved) {
-    try { lastResult = JSON.parse(saved); lastResult.data = FrigoCalcEngine.migrateData ? FrigoCalcEngine.migrateData(lastResult.data || {}) : lastResult.data; applyData(lastResult.data); renderResults(lastResult); renderOverview(lastResult); $('#resultsSection').classList.remove('hidden'); $('#liveCapacity').textContent=`${nf.format(lastResult.requiredCapacity)} kW`; } catch { /* ignore corrupt local data */ }
+    try { const previous = JSON.parse(saved); applyData(FrigoCalcEngine.migrateData(previous.data || {})); runCalculation({ revealResults: false }); } catch { /* ignore corrupt local data */ }
   }
   renderReport();
 }
@@ -1135,3 +1174,4 @@ init();
   </script>
 </body>
 </html>
+
