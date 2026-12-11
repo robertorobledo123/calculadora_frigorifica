@@ -115,7 +115,7 @@ run('infiltracion por puerta, renovaciones, volumen medido y puertas simultaneas
   const common = { insideTemp: 0, outsideTemp: 20, insideRH: 80, outsideRH: 50, atmosphericPressureKPa: 101.325, length: 10, width: 5, height: 4 };
   const door = core.infiltrationLoad({ ...common, doors: [{ width: 1, height: 2, openingsPerDay: 10, minutesOpen: 1, protectionFactor: 1 }, { width: 1, height: 2, openingsPerDay: 10, minutesOpen: 1, protectionFactor: 1 }], maxSimultaneousDoors: 1 });
   const both = core.infiltrationLoad({ ...common, doors: [{ width: 1, height: 2, openingsPerDay: 10, minutesOpen: 1, protectionFactor: 1 }, { width: 1, height: 2, openingsPerDay: 10, minutesOpen: 1, protectionFactor: 1 }], maxSimultaneousDoors: 2 });
-  approx(both.infiltratedVolume / door.infiltratedVolume, 2, 1e-12, 'puertas simultaneas');
+  approx(both.infiltratedVolume / door.infiltratedVolume, 1, 1e-12, 'igual tiempo diario por puerta, con o sin solapamiento');
   const ach = core.infiltrationLoad({ ...common, infiltrationMethod: 'airChanges', airChangesPerDay: 3 });
   approx(ach.infiltratedVolume, 10 * 5 * 4 * 3, 1e-12, 'renovaciones m3/dia');
   const measured = core.infiltrationLoad({ ...common, infiltrationMethod: 'measuredVolume', measuredInfiltrationM3Day: 1234 });
@@ -181,3 +181,4 @@ run('no duplicacion de cargas electricas y termicas en IQF', () => {
   approx(result.directElectricKwhDay, 2 * 10 + 3 * 10 + 1 * 10 + 4 * 10, 1e-12, 'electrico directo total');
   approx(result.loads.fanKw + result.loads.beltKw + result.loads.vibratorKw + result.loads.auxiliaryKw, 2 + 1.5 + 0.25 + 0, 1e-12, 'termico motores');
 });
+
