@@ -3,7 +3,7 @@
   if (typeof module === 'object' && module.exports) module.exports = engine;
   root.FrigoCalcEngine = engine;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const ENGINE_VERSION = '2026.06-industrial-ready';
+  const ENGINE_VERSION = '2026.12-door-exchange';
   const SCHEMA_VERSION = 2;
   const KW_TO_BTUH = 3412.142;
   const KW_PER_TR = 3.5168525;
@@ -78,7 +78,7 @@
         openingsPerDay: positive(door.openingsPerDay ?? door.doorOpenings ?? data.doorOpenings),
         minutesOpen: positive(door.minutesOpen ?? door.doorMinutes ?? data.doorMinutes),
         protectionFactor: clamp(finite(door.protectionFactor ?? door.doorProtection ?? data.doorProtection, 1), 0, 1),
-        trafficMultiplier: positive(door.trafficMultiplier ?? data.trafficMultiplier, 1) || 1
+        trafficMultiplier: positive(door.trafficMultiplier, 1)
       }));
     }
     return [{
@@ -90,7 +90,7 @@
       openingsPerDay: positive(data.doorOpenings),
       minutesOpen: positive(data.doorMinutes),
       protectionFactor: clamp(finite(data.doorProtection, 1), 0, 1),
-      trafficMultiplier: positive(data.trafficMultiplier, 1) || 1
+      trafficMultiplier: 1
     }];
   }
 
@@ -166,26 +166,40 @@
     return { temp, rh, w, h };
   }
 
+  // ASHRAE Refrigeration, ch. 24, eq. 15 (SI), Gosney–Olama.
+  // Densities are kg dry air/m³, consistent with h in kJ/kg dry air
+  // and the EnergyPlus walk-in formulation. Output: kg dry air/s.
+  function doorwayDryAirFlow(area, height, insideDensity, outsideDensity) {
+    if (area <= 0 || height <= 0 || insideDensity <= 0 || outsideDensity <= 0) return 0;
+    const heavy = Math.max(insideDensity, outsideDensity);
+    const light = Math.min(insideDensity, outsideDensity);
+    const densityFactor = Math.pow(2 / (1 + Math.cbrt(heavy / light)), 1.5);
+    return 0.221 * area * heavy * Math.sqrt(1 - light / heavy) * Math.sqrt(9.81 * height) * densityFactor;
+  }
+
   function infiltrationVolumeByDoor(data) {
     const doors = normalizeDoors(data);
-    const insideK = Math.max(finite(data.insideTemp) + 273.15, 180);
+    const pressure = pressureKPa(data);
+    const insideDensity = dryAirDensity(data.insideTemp, data.insideRH, pressure);
+    const outsideDensity = dryAirDensity(data.outsideTemp, data.outsideRH, pressure);
     const deltaT = Math.abs(finite(data.outsideTemp) - finite(data.insideTemp));
-    const dischargeCoefficient = Number.isFinite(Number(data.infiltrationCoefficient)) ? Number(data.infiltrationCoefficient) : 0.5;
-    const maxSimultaneous = Math.max(1, Math.min(positive(data.maxSimultaneousDoors, 1), doors.length || 1));
-    const simultaneousFactor = doors.length ? maxSimultaneous / doors.length : 1;
-    const trafficMultiplier = positive(data.trafficMultiplier, 1) || 1;
+    // Cyclic doors: Df=1.1 below 11 K, otherwise 0.8 (ASHRAE ch. 24).
+    const flowFactor = deltaT < 11 ? 1.1 : 0.8;
+    const trafficMultiplier = positive(data.trafficMultiplier, 1);
     const details = doors.map(door => {
       const area = door.width * door.height;
-      const stackVelocity = area > 0 ? dischargeCoefficient * Math.sqrt(2 * 9.81 * Math.max(door.height, 0.1) * deltaT / insideK) : 0;
+      const massFlow = doorwayDryAirFlow(area, door.height, insideDensity, outsideDensity);
       const openSeconds = door.openingsPerDay * door.minutesOpen * 60;
-      const volume = area * stackVelocity * openSeconds * door.protectionFactor * door.trafficMultiplier * simultaneousFactor;
-      return { ...door, area, stackVelocity, openSeconds, volume };
+      const massDryAir = massFlow * openSeconds * flowFactor * door.protectionFactor * door.trafficMultiplier * trafficMultiplier;
+      const volume = massDryAir / outsideDensity;
+      return { ...door, area, massFlow, flowFactor, openSeconds, massDryAir, volume };
     });
     return {
       method: 'door',
-      volume: details.reduce((sum, item) => sum + item.volume, 0) * trafficMultiplier,
+      model: 'Gosney–Olama / ASHRAE · apertura cíclica',
+      volume: details.reduce((sum, item) => sum + item.volume, 0),
       doors: details,
-      simultaneousFactor,
+      flowFactor,
       trafficMultiplier
     };
   }
@@ -196,17 +210,17 @@
       const g = geometry(data);
       return {
         method,
-        volume: g.volume * positive(data.airChangesPerDay) * (positive(data.trafficMultiplier, 1) || 1),
+        volume: g.volume * positive(data.airChangesPerDay) * positive(data.trafficMultiplier, 1),
         airChangesPerDay: positive(data.airChangesPerDay),
-        trafficMultiplier: positive(data.trafficMultiplier, 1) || 1
+        trafficMultiplier: positive(data.trafficMultiplier, 1)
       };
     }
     if (method === 'measuredVolume') {
       return {
         method,
-        volume: positive(data.measuredInfiltrationM3Day) * (positive(data.trafficMultiplier, 1) || 1),
+        volume: positive(data.measuredInfiltrationM3Day) * positive(data.trafficMultiplier, 1),
         measuredInfiltrationM3Day: positive(data.measuredInfiltrationM3Day),
-        trafficMultiplier: positive(data.trafficMultiplier, 1) || 1
+        trafficMultiplier: positive(data.trafficMultiplier, 1)
       };
     }
     return infiltrationVolumeByDoor(data);
@@ -218,16 +232,14 @@
     const outside = airState(data, 'outside', pressure);
     const inside = airState(data, 'inside', pressure);
     const massDryAir = volumeInfo.volume * dryAirDensity(outside.temp, outside.rh, pressure);
-    const sensibleKJkg = Math.max(0, 1.006 * (outside.temp - inside.temp));
-    const latentKJkg = Math.max(0, (outside.w - inside.w) * (2501 + 1.86 * outside.temp));
+    const sensibleKJkg = (1.006 + 1.86 * inside.w) * (outside.temp - inside.temp);
     const enthalpyDifference = Math.max(0, outside.h - inside.h);
-    const sensible = massDryAir * sensibleKJkg / 3600;
-    const latent = massDryAir * latentKJkg / 3600;
     const energy = massDryAir * enthalpyDifference / 3600;
+    const sensible = clamp(massDryAir * sensibleKJkg / 3600, 0, energy);
     return {
       energy,
       sensible,
-      latent: Math.max(0, energy - sensible, latent),
+      latent: energy - sensible,
       infiltratedVolume: volumeInfo.volume,
       massDryAir,
       enthalpyDifference,
@@ -606,6 +618,9 @@
     const rawDoorArea = normalizeDoors(data).reduce((sum, door) => sum + door.width * door.height, 0);
     if (rawDoorArea > geom.grossWallArea) errors.push('El área de puertas no puede exceder el área total de muros.');
     if (finite(data.productInTemp) < finite(data.productOutTemp) && dailyProductMass(data) > 0) errors.push('La temperatura de entrada del producto debe ser mayor o igual a la temperatura final.');
+    if (dailyProductMass(data) > 0 && finite(data.productInTemp) > finite(data.productOutTemp) && finite(data.productOutTemp) < finite(data.insideTemp)) {
+      errors.push('La temperatura final del producto no puede ser menor que la temperatura interior de la cámara durante el enfriamiento.');
+    }
     if (finite(data.evapTemp) >= finite(data.insideTemp)) errors.push('La temperatura de evaporación debe ser menor que la temperatura interior.');
     if (finite(data.evapTemp) >= finite(data.condTemp)) errors.push('La temperatura de condensación debe ser mayor que la de evaporación.');
     if (finite(data.evapTemp) <= -273.15 || finite(data.condTemp) <= -273.15) errors.push('Las temperaturas del sistema deben estar sobre el cero absoluto.');
@@ -665,6 +680,7 @@
     humidityRatio,
     moistAirEnthalpy,
     dryAirDensity,
+    doorwayDryAirFlow,
     normalizeDoors,
     geometry,
     insulationU,
@@ -697,3 +713,4 @@
     migrateProjectRecord
   };
 });
+
