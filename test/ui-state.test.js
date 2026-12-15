@@ -26,7 +26,7 @@ const data={length:3,width:3,height:2.44,insideTemp:0,outsideTemp:40,soilTemp:25
  packagingPct:8,packagingCp:1.8,cpAbove:3.31,cpBelow:1.67,latentHeat:247,freezingPoint:-2.2,respiration:0,
  peopleCount:1,peopleHours:2,peopleWatts:270,lightingDensity:8,lightingHours:2,fanWatts:250,fanHours:20,
  pumpWatts:0,pumpHours:0,otherWatts:0,otherHours:0,defrostKw:2,defrostCount:3,defrostMinutes:20,defrostFraction:60,
- runtimeHours:18,safetyMargin:10,evapTemp:-7,condTemp:50,carnotEfficiency:38,electricRate:2.65,projectName:'Escenario de conservación',applicationType:'Preenfriamiento'};
+ runtimeHours:18,safetyMargin:10,evapTemp:-7,condTemp:50,carnotEfficiency:38,electricRate:2.65,projectName:'Escenario de conservación',applicationType:'Proceso alimentario'};
 context.fixture=data;
 const evaluate=s=>vm.runInContext(s,context);
 evaluate('applyData(fixture); runCalculation({revealResults:false});');
@@ -86,3 +86,12 @@ evaluate('applyData(fixture);runCalculation({revealResults:false})');
 assert.equal(element('#marginField').classList.contains('hidden'),false);
 assert.match(element('#reportBody').innerHTML,/Tiempo objetivo/);
 console.log('ok - balance diario al reabrir conservación, reporte y cambio de aplicación');
+
+evaluate("applyData({...fixture,applicationType:'Blast freezer',systemType:'Dos etapas',defrostMode:'estimated'});runCalculation({revealResults:false});");
+assert.equal(evaluate('lastResult.capacityBasis'),'batch');
+assert.equal(element('#resultMonthlyCost').textContent,'—');
+assert.equal(element('#runtimeField').classList.contains('hidden'),true);
+assert.equal(element('#copField').classList.contains('hidden'),false);
+assert.match(element('#reportBody').innerHTML,/Un ciclo diario/);
+assert.doesNotMatch(element('#reportBody').innerHTML,/margen de 10%|NaN/);
+console.log('ok - lote con deshielo estimado, sin costo ficticio para dos etapas');

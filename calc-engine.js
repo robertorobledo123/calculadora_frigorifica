@@ -3,18 +3,30 @@
   if (typeof module === 'object' && module.exports) module.exports = engine;
   root.FrigoCalcEngine = engine;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const ENGINE_VERSION = '2026.12-daily-balance';
-  const SCHEMA_VERSION = 3;
+  const ENGINE_VERSION = '2026.12-cold-rooms';
+  const SCHEMA_VERSION = 4;
+
+  function isWorkRoom(data) {
+    return ['Sala de trabajo','Precámara','Cuarto climatizado'].includes(data.applicationType);
+  }
+
+  function isBatch(data) {
+    return ['Preenfriamiento','Blast freezer'].includes(data.applicationType);
+  }
+
+  function periodHours(data) {
+    return isBatch(data) ? positive(data.productHours) : 24;
+  }
 
   function isStorage(data) {
-    return ['Conservación media temperatura', 'Conservación de congelados'].includes(data.applicationType);
+    return isWorkRoom(data) || ['Conservación media temperatura', 'Conservación de congelados'].includes(data.applicationType);
   }
 
   // See docs/METODOLOGIA.md. Air changes are an empirical estimate, not
-  // a vendor formula. Use the established door model outside positive storage.
+  // a vendor formula. Other applications retain the ASHRAE door model.
   function usesStorageAir(data) {
-    return data.applicationType === 'Conservación media temperatura' &&
-      Number(data.insideTemp) >= 0 && Number(data.outsideTemp) > Number(data.insideTemp) &&
+    return (isStorage(data) || isBatch(data)) &&
+      (Number(data.outsideTemp) > Number(data.insideTemp) || isWorkRoom(data)) &&
       (!data.infiltrationMethod || data.infiltrationMethod === 'door');
   }
   const KW_TO_BTUH = 3412.142;
@@ -145,7 +157,7 @@
     const g = geometry(data);
     // Mid-panel areas of a modular room from interior dimensions. No
     // thickness supplied means no geometric correction for that layer.
-    if (isStorage(data)) {
+    if (isStorage(data) || isBatch(data)) {
       const thickness = key => positive(data.insulation?.[key]?.thickness) / 1000;
       const l = g.length + thickness('wall'), w = g.width + thickness('wall');
       const h = g.height + (thickness('roof') + thickness('floor')) / 2;
@@ -159,17 +171,18 @@
 
   function transmissionLoad(data) {
     const g = envelopeGeometry(data);
+    const hours = periodHours(data);
     const insideTemp = finite(data.insideTemp);
     const wallOutdoorTemp = finite(data.outsideTemp) + positive(data.solarCorrection);
     const soilTemp = Number.isFinite(Number(data.soilTemp)) ? Number(data.soilTemp) : Math.min(finite(data.outsideTemp), 24);
     const deltaWall = Math.max(0, wallOutdoorTemp - insideTemp);
     const deltaFloor = Math.max(0, soilTemp - insideTemp);
-    const walls = positive(data.wallU) * g.netWallArea * deltaWall * 24 / 1000;
-    const roof = positive(data.roofU) * g.roofArea * deltaWall * 24 / 1000;
-    const floor = positive(data.floorU) * g.floorArea * deltaFloor * 24 / 1000;
+    const walls = positive(data.wallU) * g.netWallArea * deltaWall * hours / 1000;
+    const roof = positive(data.roofU) * g.roofArea * deltaWall * hours / 1000;
+    const floor = positive(data.floorU) * g.floorArea * deltaFloor * hours / 1000;
     const doorDetails = g.doors.map(door => {
       const area = door.width * door.height;
-      const energy = door.uValue * area * deltaWall * 24 / 1000;
+      const energy = door.uValue * area * deltaWall * hours / 1000;
       return { ...door, area, energy };
     });
     const door = doorDetails.reduce((sum, item) => sum + item.energy, 0);
@@ -233,20 +246,22 @@
   }
 
   function storageAirVolume(data) {
-    // Dimensionless exchange coefficient from two observed natural ventilation
-    // rates in Client360 (positive rooms only). Volume at room conditions.
-    const exchangeCoefficient = 0.0613;
-    const thermalRatio = (Number(data.outsideTemp) - Number(data.insideTemp)) / (273.15 + Number(data.insideTemp));
+    // Dimensionless coefficients inferred from volume exchanges in
+    // Client360, not from final capacity. See docs/METODOLOGIA.md.
+    const exchangeCoefficient = data.insideTemp < 0 ? 0.0676 : 0.0613;
+    const thermalRatio = Math.max(0, data.outsideTemp - data.insideTemp) / (273.15 + Number(data.insideTemp));
     const doors = normalizeDoors(data).map(door => {
       const openSeconds = door.openingsPerDay * door.minutesOpen * 60;
       const velocity = exchangeCoefficient * Math.sqrt(9.81 * door.height * thermalRatio);
       const volume = door.width * door.height * openSeconds * velocity;
       return { ...door, openSeconds, volume };
     });
-    const volume = doors.reduce((sum, door) => sum + door.volume, 0);
+    const natural = doors.reduce((sum, door) => sum + door.volume, 0);
+    const ventilation = isWorkRoom(data) ? positive(data.freshAirM3H) * 24 : 0;
+    const volume = Math.max(natural, ventilation);
     const room = geometry(data).volume;
     return { method: 'storage', model: 'Renovaciones estimadas por apertura', doors,
-      volume, airChangesPerDay: room > 0 ? volume / room : 0 };
+      natural, ventilation, volume, airChangesPerDay: room > 0 ? volume / room : 0 };
   }
 
   function infiltrationVolume(data) {
@@ -280,7 +295,9 @@
     const reference = volumeInfo.method === 'storage' ? inside : outside;
     const massDryAir = volumeInfo.volume * dryAirDensity(reference.temp, reference.rh, pressure);
     const sensibleKJkg = (1.006 + 1.86 * inside.w) * (outside.temp - inside.temp);
-    const enthalpyDifference = Math.max(0, outside.h - inside.h);
+    const frost = volumeInfo.method === 'storage' && inside.temp < 0
+      ? WATER_LATENT_KJ_KG * Math.max(0, outside.w - inside.w) : 0;
+    const enthalpyDifference = Math.max(0, outside.h - inside.h + frost);
     const energy = massDryAir * enthalpyDifference / 3600;
     const sensible = clamp(massDryAir * sensibleKJkg / 3600, 0, energy);
     return {
@@ -389,7 +406,7 @@
 
   function respirationEnergy(data) {
     const inventoryTonnes = positive(data.inventoryMass) / 1000;
-    const energy = positive(data.respiration) * inventoryTonnes * 24 / 1000;
+    const energy = positive(data.respiration) * inventoryTonnes * periodHours(data) / 1000;
     return { energy, inventoryTonnes };
   }
 
@@ -403,7 +420,7 @@
   }
 
   function fanLoad(data) {
-    const electric = positive(data.fanWatts) * positive(data.fanHours) / 1000;
+    const electric = positive(data.fanWatts) * (isBatch(data) ? periodHours(data) : positive(data.fanHours)) / 1000;
     const thermal = electric * percentFraction(data.fanHeatFraction, 100);
     return { thermal, electric };
   }
@@ -419,6 +436,7 @@
   function defrostAvailability(data) {
     // In storage the user enters actual compressor running hours. The
     // thermal/electrical defrost energy is still counted by defrostLoad.
+    if (isBatch(data)) return { defrostMinutes:0, unavailableHours:0, availableHours:periodHours(data), recoveryLoadKw:0 };
     if (isStorage(data)) return { defrostMinutes: 0, unavailableHours: 0,
       availableHours: positive(data.runtimeHours), recoveryLoadKw: 0 };
     const defrostMinutes = positive(data.defrostCount) * (positive(data.defrostMinutes) + positive(data.dripMinutes) + positive(data.fanDelayMinutes));
@@ -455,8 +473,13 @@
     return { kw, btu: kw * KW_TO_BTUH, tr: kw / KW_PER_TR };
   }
 
+  function requiresCatalog(data) {
+    return ['CO₂ transcrítico','CO2 transcrítico','Dos etapas'].includes(data.systemType);
+  }
+
   function estimatedCop(data) {
     if (Number.isFinite(Number(data.explicitCop)) && Number(data.explicitCop) > 0) return Number(data.explicitCop);
+    if (requiresCatalog(data)) return null;
     const te = finite(data.evapTemp) + 273.15;
     const tc = finite(data.condTemp) + 273.15;
     const carnotCop = tc > te && te > 0 ? te / (tc - te) : 0;
@@ -484,13 +507,14 @@
       liftCapacity: 1,
       refrigerant: data.refrigerant || '',
       system: data.systemType || '',
-      method: data.explicitCop ? 'COP introducido' : 'Carnot preliminar para sistema convencional'
+      method: data.explicitCop ? 'COP introducido' : requiresCatalog(data) ? 'Falta COP de catálogo' : 'Carnot preliminar para sistema convencional'
     };
   }
 
   function assertResultShape(result) {
     const problems = [];
     ['totalEnergy', 'requiredCapacity', 'capacityBeforeMargin', 'energyCapacity', 'processCapacity', 'averageLoad', 'monthlyConsumption', 'monthlyCost'].forEach(key => {
+      if (result.estimatedCop == null && ['monthlyConsumption','monthlyCost'].includes(key) && result[key] === null) return;
       if (!isFiniteNonNegative(result[key])) problems.push(`Resultado inválido en ${key}.`);
     });
     result.loads.forEach(load => {
@@ -500,7 +524,8 @@
   }
 
   function calculate(data) {
-    const storage = isStorage(data);
+    const batch = isBatch(data);
+    const storage = isStorage(data) || batch;
     const transmission = transmissionLoad(data);
     const g = { ...geometry(data), envelopeArea: transmission.geometry.totalArea };
     const infiltration = infiltrationLoad(data);
@@ -511,12 +536,23 @@
     const people = peopleLoad(data);
     const lighting = lightingLoad(data);
     const auxiliary = auxiliaryLoad(data);
-    const internal = people + lighting + auxiliary.thermal;
+    const frame = positive(data.frameWattsPerM) * 2 * (positive(data.doorWidth) + positive(data.doorHeight)) * periodHours(data) / 1000;
+    const internal = people + lighting + auxiliary.thermal + frame;
     const fans = fanLoad(data);
     const defrost = defrostLoad(data);
     const pumps = pumpLoad(data);
+    // Optional thermal allowance only. A measured schedule supersedes
+    // this estimate. Never infer an electrical consumption from the allowance.
+    const defrostMode = storage && ['none','estimated'].includes(data.defrostMode) ? data.defrostMode : 'manual';
+    if (defrostMode === 'none') { defrost.thermal = 0; defrost.electric = 0; }
+    if (defrostMode === 'estimated') {
+      const subtotal = transmission.energy + infiltration.energy + productCooling + respiration.energy +
+        internal + fans.thermal + pumps.thermal;
+      defrost.thermal = subtotal * (data.insideTemp < 0 ? 0.075 : 0.0375);
+      defrost.electric = 0;
+    }
     const equipmentThermal = fans.thermal + defrost.thermal + pumps.thermal;
-    const equipmentDirectElectric = fans.electric + defrost.electric + pumps.electric + auxiliary.electric;
+    const equipmentDirectElectric = fans.electric + defrost.electric + pumps.electric + auxiliary.electric + frame;
     const availability = defrostAvailability(data);
 
     const loads = [
@@ -524,7 +560,7 @@
       { key: 'infiltration', label: 'Infiltración', energy: infiltration.energy, detail: infiltration },
       { key: 'product', label: 'Producto entrante', energy: productCooling, detail: { ...productDetail, packaging: packaging.energy, packagingMass: packaging.packagingMass } },
       { key: 'respiration', label: 'Respiración', energy: respiration.energy, detail: respiration },
-      { key: 'internal', label: 'Cargas internas', energy: internal, detail: { people, lighting, auxiliary: auxiliary.thermal } },
+      { key: 'internal', label: 'Cargas internas', energy: internal, detail: { people, lighting, frame, auxiliary: auxiliary.thermal } },
       { key: 'equipment', label: 'Ventiladores, bombas y deshielo', energy: equipmentThermal, detail: { fans: fans.thermal, defrost: defrost.thermal, pumps: pumps.thermal } }
     ];
 
@@ -539,8 +575,10 @@
     const requiredCapacity = storage ? energyCapacity : applyDesignMargin(capacityBeforeMargin, data.safetyMargin);
     const conversions = convertCapacity(requiredCapacity);
     const cop = estimatedCop(data);
-    const consumption = monthlyConsumption(totalEnergy, cop, equipmentDirectElectric, 30);
-    const monthlyCost = consumption.monthlyKwh * positive(data.electricRate);
+    const consumption = cop == null
+      ? { compressorKwhDay:null, directElectricKwhDay:equipmentDirectElectric, totalKwhDay:null, monthlyKwh:null }
+      : monthlyConsumption(totalEnergy, cop, equipmentDirectElectric, 30);
+    const monthlyCost = cop == null ? null : consumption.monthlyKwh * positive(data.electricRate);
 
     loads.forEach(item => {
       item.percent = totalEnergy > 0 ? item.energy / totalEnergy * 100 : 0;
@@ -548,7 +586,9 @@
     const dominant = [...loads].sort((a, b) => b.energy - a.energy)[0] || loads[0];
 
     const result = {
-      capacityBasis: storage ? 'daily' : 'process',
+      capacityBasis: batch ? 'batch' : storage ? 'daily' : 'process',
+      periodHours: periodHours(data),
+      defrostMode,
       engineVersion: ENGINE_VERSION,
       schemaVersion: SCHEMA_VERSION,
       timestamp: new Date().toISOString(),
@@ -565,7 +605,7 @@
       btu: conversions.btu,
       tr: conversions.tr,
       estimatedCop: cop,
-      compressorInput: consumption.compressorKwhDay / netRuntime,
+      compressorInput: cop == null ? null : consumption.compressorKwhDay / netRuntime,
       compressorKwhDay: consumption.compressorKwhDay,
       directElectricKwhDay: consumption.directElectricKwhDay,
       totalElectricKwhDay: consumption.totalKwhDay,
@@ -577,6 +617,7 @@
       air: infiltration,
       availability,
       directElectric: {
+        frame,
         fans: fans.electric,
         defrost: defrost.electric,
         pumps: pumps.electric,
@@ -588,6 +629,7 @@
         packaging: packaging.energy,
         respiration: respiration.energy,
         people,
+        frame,
         lighting,
         fans: fans.thermal,
         defrost: defrost.thermal,
@@ -627,7 +669,9 @@
     ];
 
     checks.forEach(([key, message, test]) => {
+      if (requiresCatalog(data) && key === 'carnotEfficiency') return;
       if (isStorage(data) && ['productHours', 'safetyMargin'].includes(key)) return;
+      if (isBatch(data) && ['runtimeHours','safetyMargin'].includes(key)) return;
       const rawValue = key === 'dailyProductMass' ? (data.dailyProductMass ?? data.productMass) : data[key];
       const value = Number(rawValue);
       if (!Number.isFinite(value) || !test(value)) errors.push(message);
@@ -645,7 +689,7 @@
       if (!Number.isFinite(value) || value < 0 || value > 100) errors.push('La humedad relativa debe estar entre 0 y 100%.');
     });
 
-    ['peopleCount', 'peopleHours', 'peopleWatts', 'lightingDensity', 'lightingHours', 'fanWatts', 'fanHours', 'defrostKw', 'defrostCount', 'defrostMinutes', 'dripMinutes', 'fanDelayMinutes', 'pumpWatts', 'pumpHours', 'auxiliaryWatts', 'auxiliaryHours', 'otherWatts', 'otherHours'].forEach(key => {
+    ['frameWattsPerM','freshAirM3H','peopleCount', 'peopleHours', 'peopleWatts', 'lightingDensity', 'lightingHours', 'fanWatts', 'fanHours', 'defrostKw', 'defrostCount', 'defrostMinutes', 'dripMinutes', 'fanDelayMinutes', 'pumpWatts', 'pumpHours', 'auxiliaryWatts', 'auxiliaryHours', 'otherWatts', 'otherHours'].forEach(key => {
       const value = Number(data[key] ?? 0);
       if (!Number.isFinite(value) || value < 0) errors.push('Las cargas internas, ventiladores, bombas y deshielo no pueden ser negativos.');
     });
@@ -670,6 +714,12 @@
       if (!Number.isFinite(value) || value <= -273.15) errors.push('Las temperaturas deben ser finitas y estar sobre el cero absoluto.');
     });
 
+    if (isBatch(data)) {
+      const schedules = {peopleHours:'peopleCount',lightingHours:'lightingDensity',pumpHours:'pumpWatts',otherHours:'otherWatts',auxiliaryHours:'auxiliaryWatts'};
+      if (Object.entries(schedules).some(([hours,power]) => Number(data[hours]) > periodHours(data) && positive(data[power]) > 0)) {
+        errors.push('Los horarios de las cargas activas deben caber en el ciclo.');
+      }
+    }
     if (defrostAvailability(data).availableHours <= 0) errors.push(NO_COOLING_TIME);
     const geom = geometry(data);
     const rawDoorArea = normalizeDoors(data).reduce((sum, door) => sum + door.width * door.height, 0);
@@ -679,7 +729,7 @@
       errors.push('La temperatura final del producto no puede ser menor que la temperatura interior de la cámara durante el enfriamiento.');
     }
     if (finite(data.evapTemp) >= finite(data.insideTemp)) errors.push('La temperatura de evaporación debe ser menor que la temperatura interior.');
-    if (finite(data.evapTemp) >= finite(data.condTemp)) errors.push('La temperatura de condensación debe ser mayor que la de evaporación.');
+    if (!requiresCatalog(data) && finite(data.evapTemp) >= finite(data.condTemp)) errors.push('La temperatura de condensación debe ser mayor que la de evaporación.');
     if (finite(data.evapTemp) <= -273.15 || finite(data.condTemp) <= -273.15) errors.push('Las temperaturas del sistema deben estar sobre el cero absoluto.');
     if (Number(data.atmosphericPressureKPa) < 50 || Number(data.atmosphericPressureKPa) > 110) {
       if (Number(data.atmosphericPressureKPa) !== 0) errors.push('La presión atmosférica debe estar entre 50 y 110 kPa, o dejarse en 0 para calcularla por altitud.');
@@ -739,6 +789,8 @@
     dryAirDensity,
     doorwayDryAirFlow,
     isStorage,
+    isWorkRoom,
+    isBatch,
     usesStorageAir,
     normalizeDoors,
     geometry,
@@ -763,6 +815,7 @@
     auxiliaryLoad,
     applyDesignMargin,
     convertCapacity,
+    requiresCatalog,
     estimatedCop,
     monthlyConsumption,
     performanceFactors,

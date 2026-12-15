@@ -270,7 +270,7 @@ function checkReference(input,watts){
   console.log('  %d W vs %d W (%s %)',Math.round(result.requiredCapacity*1000),watts,pct.toFixed(2));
   assert.ok(pct < 5, 'diferencia de ' + pct + '%');
   assert.deepEqual(result.validationProblems,[]);
-  approx(result.requiredCapacity,result.totalEnergy/input.runtimeHours);
+  approx(result.requiredCapacity,result.totalEnergy/(result.capacityBasis==="batch" ? input.productHours : input.runtimeHours));
   return result;
 }
 run('conservación comparada con Client360, menos de 5% por caso',()=>{
@@ -304,7 +304,7 @@ run('conservación usa horas efectivas, sin margen ni ventana de proceso heredad
   const d=beverageRoom();
   const r=engine.calculate(d);
   const old=engine.migrateData({...d,schemaVersion:2,productHours:1,safetyMargin:65,doorProtection:1});
-  assert.equal(old.schemaVersion,3);
+  assert.equal(old.schemaVersion,engine.SCHEMA_VERSION);
   assert.equal(old.safetyMargin,65);
   approx(engine.calculate(old).requiredCapacity,r.requiredCapacity);
   const net={...d,defrostCount:2,defrostMinutes:30,defrostKw:4,defrostFraction:50};
@@ -312,9 +312,82 @@ run('conservación usa horas efectivas, sin margen ni ventana de proceso heredad
   assert.deepEqual(engine.validateData({...d,productHours:undefined,safetyMargin:undefined}),[]);
   assert.throws(()=>engine.calculate({...d,runtimeHours:0}),RangeError);
   const frozen=engine.calculate({...d,applicationType:'Conservación de congelados',insideTemp:-18});
-  assert.equal(frozen.air.method,'door');
+  assert.equal(frozen.air.method,'storage');
   approx(frozen.requiredCapacity,frozen.totalEnergy/18);
-  const process=engine.calculate({...d,applicationType:'Preenfriamiento'});
+  const process=engine.calculate({...d,applicationType:'Proceso alimentario'});
   assert.equal(process.capacityBasis,'process');
   approx(process.requiredCapacity,7.434195437,1e-6);
+});
+
+// Datos controlados de Client360. La potencia de referencia está en W.
+function frozenReference() {
+  return {...beverageRoom(),applicationType:'Conservación de congelados',
+    length:2,width:3,height:2,insideTemp:-20,outsideTemp:35,soilTemp:22.7,
+    insideRH:90,outsideRH:24.18,wallU:.25,roofU:.25,floorU:.25,doorU:1/3,
+    altitudeM:0,doorWidth:.8,doorHeight:1.8,doorProtection:1,doorOpenings:30,doorMinutes:.5,
+    dailyProductMass:300,inventoryMass:3000,productInTemp:-5,productOutTemp:-20,
+    cpAbove:3.62,cpBelow:1.96,freezingPoint:-2,packagingPct:0,peopleCount:0,
+    lightingDensity:0,fanWatts:100,fanHours:18,evapTemp:-28,
+    defrostMode:'estimated',defrostKw:8,defrostCount:3,defrostMinutes:20,
+    insulation:{wall:{thickness:100},floor:{thickness:100},roof:{thickness:100}}};
+}
+run('conservación negativa y resistencia de marco en dos tamaños de cámara',()=>{
+  const d=frozenReference();
+  const large={...d,length:8,width:5,height:3,dailyProductMass:2400,inventoryMass:30000,
+    insideTemp:-18,productOutTemp:-18,doorWidth:2,doorHeight:2.5,fanWatts:500};
+  const ref=checkReference(d,1233);
+  approx(ref.air.volumeDetail.airChangesPerDay,14.3,.05);
+  approx(ref.thermalBreakdown.defrost,ref.totalEnergy*.075/1.075);
+  approx(ref.directElectric.defrost,0);
+  checkReference({...d,doorOpenings:60},1545);
+  checkReference({...d,doorOpenings:60,insideTemp:-18,productOutTemp:-18},1460);
+  checkReference({...d,doorOpenings:60,insideTemp:-25,productOutTemp:-25,evapTemp:-30},1763);
+  checkReference(large,5662);
+  checkReference({...large,doorOpenings:60},6851);
+  const frame=checkReference({...large,frameWattsPerM:10},5791);
+  approx(frame.directElectric.frame,2.16);
+  approx(frame.thermalBreakdown.frame,2.16);
+  const manual=engine.calculate({...d,defrostMode:'manual',defrostFraction:60});
+  approx(manual.directElectric.defrost,8);
+  approx(manual.thermalBreakdown.defrost,4.8);
+  approx(engine.calculate({...d,defrostMode:'none'}).thermalBreakdown.defrost,0);
+});
+run('sala y precámara toman el mayor entre caudal de aire nuevo y aperturas',()=>{
+  const work={...frozenReference(),applicationType:'Sala de trabajo',insideTemp:12,insideRH:85,
+    productInTemp:0,productOutTemp:12,dailyProductMass:0,inventoryMass:1200,peopleCount:1,
+    peopleWatts:200,peopleHours:12,lightingDensity:10,lightingHours:12,
+    defrostMode:'none',freshAirM3H:29.424,evapTemp:4};
+  const ante={...work,applicationType:'Precámara',insideTemp:10,productInTemp:25,productOutTemp:21.8,
+    dailyProductMass:3000,inventoryMass:600,peopleWatts:212,auxiliaryWatts:40,auxiliaryHours:8};
+  const r=checkReference(work,886);
+  approx(r.air.infiltratedVolume,29.424*24);
+  checkReference(ante,1536);
+  checkReference({...ante,freshAirM3H:0},1178);
+});
+run('preenfriamiento y ultracongelación con un ciclo diario de 4, 8, 12 o 18 horas',()=>{
+  const batch={...frozenReference(),dailyProductMass:1200,inventoryMass:1200,productInTemp:25,
+    insideTemp:-18,productOutTemp:-18,doorOpenings:1,doorMinutes:1.2,fanWatts:1000,
+    applicationType:'Blast freezer',latentHeat:.80*engine.WATER_LATENT_KJ_KG,
+    peopleHours:0,lightingHours:0,auxiliaryHours:0,pumpHours:0};
+  for (const [productHours,blastW,chillW] of [[18,9717,2862],[12,13793,3632],[8,19907,4787],[4,38248,8248]]) {
+    const r=checkReference({...batch,productHours},blastW);
+    assert.equal(r.capacityBasis,'batch');
+    approx(r.thermalBreakdown.fans,productHours);
+    approx(r.availability.availableHours,productHours);
+    checkReference({...batch,applicationType:'Preenfriamiento',productHours,insideTemp:3,
+      productOutTemp:3,insideRH:85,evapTemp:-4},chillW);
+  }
+});
+run('el tipo de instalación no altera la carga y los ciclos especiales requieren COP para el consumo',()=>{
+  const d=frozenReference(), reference=engine.calculate(d);
+  for(const systemType of ['Expansión directa','Rack de compresores','Sistema secundario','Recirculación bombeada','CO₂ transcrítico','Dos etapas']){
+    const r=engine.calculate({...d,systemType});
+    approx(r.requiredCapacity,reference.requiredCapacity);
+    if(engine.requiresCatalog({systemType})){
+      assert.equal(r.monthlyCost,null);
+      assert.equal(r.estimatedCop,null);
+      const known=engine.calculate({...d,systemType,explicitCop:1.5});
+      approx(known.compressorKwhDay,known.totalEnergy/1.5);
+    }
+  }
 });

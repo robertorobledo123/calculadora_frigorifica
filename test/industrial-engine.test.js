@@ -182,3 +182,21 @@ run('no duplicacion de cargas electricas y termicas en IQF', () => {
   approx(result.loads.fanKw + result.loads.beltKw + result.loads.vibratorKw + result.loads.auxiliaryKw, 2 + 1.5 + 0.25 + 0, 1e-12, 'termico motores');
 });
 
+
+run('distingue capacidad de origen y caudal en los sistemas con bomba',()=>{
+  const pump={pressureDropKPa:120,pumpEfficiencyPct:60,motorEfficiencyPct:90,operationHours:12};
+  const secondary=industrial.secondaryFluid({...pump,flowM3H:20,heatToColdPct:80,pipeGainKw:2,tankGainKw:1,requiredCapacityKw:70});
+  approx(secondary.sourceCapacityKw,73+20/3600*120/.6/.9*.8);
+  const ammonia=industrial.pumpedAmmonia({...pump,evaporatorCapacityKw:100,refrigerationEffectKjKg:1000,
+    recirculationRatio:4,liquidDensityKgM3:650,selectedPumpFlowM3H:3,heatToRefrigerantPct:80});
+  approx(ammonia.sourceCapacityKw,100+3/3600*120/.6/.9*.8);
+});
+run('bloquea caudales, disponibilidades y datos de catálogo incompatibles',()=>{
+  for (const input of [
+    {scenario:'iqf',flowKgH:-10,operationHours:16},
+    {scenario:'iqf',flowKgH:100,operationHours:1,defrostCount:3,defrostMinutes:30},
+    {scenario:'secondary',flowM3H:5,pumpEfficiencyPct:0},
+    {scenario:'co2',requiredCapacityKw:100,performanceMethod:'nominalCapacityPower',nominalCapacityKw:100,nominalPowerKw:0},
+    {scenario:'two-stage',requiredCapacityKw:100,lowStagePowerKw:20,highStagePowerKw:0,totalCapacityKw:80}
+  ]) assert.ok(industrial.validateIndustrial(input).length>0);
+});
