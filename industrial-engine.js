@@ -8,7 +8,7 @@
   }
   root.FrigoIndustrialEngine = engine;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (core) {
-  const ENGINE_VERSION = '2026.06-industrial-ready';
+  const ENGINE_VERSION = '2026.12-industrial';
   const WATER_CP_KJ_KG_K = core?.WATER_CP_KJ_KG_K || 4.186;
   const ICE_CP_KJ_KG_K = core?.ICE_CP_KJ_KG_K || 2.05;
   const WATER_LATENT_KJ_KG = core?.WATER_LATENT_KJ_KG || 333.55;
@@ -237,6 +237,7 @@
     const transportedCapacityKw = density > 0 && cp > 0 ? massFlowKgS * cp * deltaT : 0;
     const requiredCapacityKw = positive(data.requiredCapacityKw);
     const gainsKw = positive(data.pipeGainKw) + positive(data.tankGainKw);
+    const sourceCapacityKw = requiredCapacityKw + gainsKw + heatToColdKw;
     const deficitKw = Math.max(0, requiredCapacityKw - transportedCapacityKw);
     return {
       scenario: 'secondary',
@@ -246,6 +247,7 @@
       pumpEnergyKwhDay,
       transportedCapacityKw,
       gainsKw,
+      sourceCapacityKw,
       deficitKw,
       warnings: deficitKw > 0 ? ['El flujo secundario es insuficiente para la capacidad requerida.'] : []
     };
@@ -277,6 +279,7 @@
     return {
       scenario: 'ammonia',
       evaporatorCapacityKw,
+      sourceCapacityKw: evaporatorCapacityKw + pump.heatToColdKw,
       vaporMassFlowKgS,
       circulatedMassFlowKgS,
       requiredFlowM3H,
@@ -311,6 +314,7 @@
     const compressorKw = cop > 0 ? requiredCapacityKw / cop : 0;
     return {
       method,
+      requiredCapacityKw,
       cop,
       compressorKw,
       compressorKwhDay: compressorKw * positive(data.operationHours, 24),
@@ -351,6 +355,7 @@
     if (!catalogCop && !perf.cop) warnings.push('Faltan datos de fabricante; se requiere COP explícito o potencia/capacidad de catálogo.');
     return {
       scenario: 'two-stage',
+      requiredCapacityKw,
       cop,
       compressorKw,
       compressorKwhDay: compressorKw * positive(data.operationHours, 24),
@@ -377,14 +382,29 @@
   function validateIndustrial(data) {
     const errors = [];
     const scenario = data.scenario || data.scenarioType || 'blast';
-    ['initialFrozenFraction', 'finalFrozenFraction', 'fanHeatFraction', 'processAuxHeatFraction', 'beltHeatFraction', 'vibratorHeatFraction', 'auxiliaryHeatFraction', 'defrostHeatFraction', 'heatToColdPct', 'heatToRefrigerantPct', 'pumpEfficiencyPct', 'motorEfficiencyPct'].forEach(key => {
+    ['initialFrozenFraction', 'finalFrozenFraction', 'fanHeatFraction', 'processAuxHeatFraction', 'beltHeatFraction', 'vibratorHeatFraction', 'auxiliaryHeatFraction', 'defrostHeatFraction', 'heatToColdPct', 'heatToRefrigerantPct', 'pumpEfficiencyPct', 'motorEfficiencyPct','glazingFrozenPct','simultaneityPct'].forEach(key => {
       if (data[key] == null) return;
+      const relevant = {blast:['initialFrozenFraction','finalFrozenFraction','fanHeatFraction','defrostHeatFraction','processAuxHeatFraction'],iqf:['initialFrozenFraction','finalFrozenFraction','fanHeatFraction','defrostHeatFraction','beltHeatFraction','vibratorHeatFraction','auxiliaryHeatFraction','glazingFrozenPct'],secondary:['pumpEfficiencyPct','motorEfficiencyPct','heatToColdPct'],ammonia:['pumpEfficiencyPct','motorEfficiencyPct','heatToRefrigerantPct','simultaneityPct']};
+      if (!relevant[scenario]?.includes(key)) return;
       const value = Number(data[key]);
       if (!Number.isFinite(value) || value < 0 || value > 100) errors.push('Las fracciones y eficiencias deben estar entre 0 y 100%.');
     });
-    if (Number(data.finalFrozenFraction ?? 0) < Number(data.initialFrozenFraction ?? 0)) errors.push('La fracción congelada final debe ser mayor o igual que la inicial.');
+    if (['blast','iqf'].includes(scenario) && Number(data.finalFrozenFraction ?? 0) < Number(data.initialFrozenFraction ?? 0)) errors.push('La fracción congelada final debe ser mayor o igual que la inicial.');
     if (scenario === 'blast' && positive(data.pullDownHours) <= 0) errors.push('El tiempo de abatimiento por lote debe ser mayor a cero.');
-    if (scenario === 'iqf' && positive(data.flowKgH) < 0) errors.push('El flujo IQF no puede ser negativo.');
+    if (scenario === 'iqf' && !positive(data.flowKgH)) errors.push('El flujo IQF debe ser positivo.');
+    if (scenario === 'iqf' && defrostAvailability({...data,availableHours:data.operationHours}).availableHours <= 0) errors.push('No quedan horas de producción IQF después de las paradas.');
+    if (scenario === 'blast' && (!positive(data.batchMassKg) || !positive(data.batchesPerDay))) errors.push('Captura la masa de cada lote y el número de lotes.');
+    if (scenario !== 'blast' && data.operationHours != null && !(data.operationHours > 0 && data.operationHours <= 24)) errors.push('Las horas de operación deben estar entre 0 y 24 y ser mayores a cero.');
+    if (['secondary','ammonia'].includes(scenario) && [data.pumpEfficiencyPct,data.motorEfficiencyPct].some(x=>x != null && !(x>0))) errors.push('La eficiencia de bomba y motor debe ser mayor a cero.');
+    if (scenario === 'ammonia' && (!positive(data.liquidDensityKgM3) || !positive(data.refrigerationEffectKjKg) || !positive(data.recirculationRatio))) errors.push('Revisa densidad, efecto frigorífico y recirculación del amoníaco.');
+    if (scenario === 'secondary' && (!(data.returnTempC > data.supplyTempC) || !positive(data.cpKjKgK) || !positive(data.densityKgM3))) errors.push('Revisa las propiedades del fluido y confirma que el retorno sea más caliente que el suministro.');
+    if (scenario === 'co2' || scenario === 'two-stage') {
+      const staged = scenario === 'two-stage' && (positive(data.lowStagePowerKw) || positive(data.highStagePowerKw));
+      if (staged && !(positive(data.lowStagePowerKw) && positive(data.highStagePowerKw) && positive(data.totalCapacityKw))) errors.push('Introduce ambas potencias de etapa y la capacidad de catálogo, o deja ambas potencias en cero para usar el COP.');
+      const fields = {manufacturerCop:['certifiedCop'], nominalCapacityPower:['nominalCapacityKw','nominalPowerKw'], specificEnthalpy:['refrigerationEffectKjKg','specificWorkKjKg'], performanceTable:['tableCapacityKw','tablePowerKw']};
+      const keys = fields[data.performanceMethod || 'manufacturerCop'];
+      if (!positive(data.requiredCapacityKw) || (!staged && (!Array.isArray(keys) || keys.some(key=>!positive(data[key]))))) errors.push('Captura la carga requerida y datos de desempeño positivos para el método elegido.');
+    }
     if (scenario === 'secondary' && positive(data.flowM3H) === 0 && positive(data.pressureDropKPa) > 0) errors.push('El caudal secundario debe ser mayor a cero para calcular potencia hidráulica.');
     if ((scenario === 'co2' || scenario === 'two-stage') && (data.performanceMethod || '') === 'carnot') errors.push('Este escenario no permite desempeño por Carnot.');
     if (data.evapTemp != null && data.insideTemp != null && finite(data.evapTemp) >= finite(data.insideTemp)) errors.push('La temperatura de evaporación debe ser menor que la temperatura interior.');
