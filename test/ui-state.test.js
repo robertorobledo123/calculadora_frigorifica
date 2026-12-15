@@ -26,11 +26,11 @@ const data={length:3,width:3,height:2.44,insideTemp:0,outsideTemp:40,soilTemp:25
  packagingPct:8,packagingCp:1.8,cpAbove:3.31,cpBelow:1.67,latentHeat:247,freezingPoint:-2.2,respiration:0,
  peopleCount:1,peopleHours:2,peopleWatts:270,lightingDensity:8,lightingHours:2,fanWatts:250,fanHours:20,
  pumpWatts:0,pumpHours:0,otherWatts:0,otherHours:0,defrostKw:2,defrostCount:3,defrostMinutes:20,defrostFraction:60,
- runtimeHours:18,safetyMargin:10,evapTemp:-7,condTemp:50,carnotEfficiency:38,electricRate:2.65,projectName:'Escenario de conservación',applicationType:'Conservación media temperatura'};
+ runtimeHours:18,safetyMargin:10,evapTemp:-7,condTemp:50,carnotEfficiency:38,electricRate:2.65,projectName:'Escenario de conservación',applicationType:'Preenfriamiento'};
 context.fixture=data;
 const evaluate=s=>vm.runInContext(s,context);
 evaluate('applyData(fixture); runCalculation({revealResults:false});');
-assert.match(element('#liveCapacity').textContent,/4.5/);
+assert.match(element('#liveCapacity').textContent,/4.498/);
 assert.ok(Math.abs(evaluate('lastResult.requiredCapacity')-4.498292)<.00001);
 console.log('ok - captura y seleccion del escenario revisado');
 evaluate('addScenario("Base guardada");');
@@ -55,7 +55,7 @@ assert.equal(evaluate('lastResult'),null);
 console.log('ok - error persistente bloquea resultado incompatible');
 context.old={id:'legacy',savedAt:new Date().toISOString(),data,result:{data,engineVersion:'anterior',requiredCapacity:10.75}};
 evaluate('scenarios=[{id:"legacy",name:"Anterior",result:old.result}]; renderScenarios();');
-assert.match(element('#scenarioTableBody').innerHTML,/4.5 kW/);
+assert.match(element('#scenarioTableBody').innerHTML,/4.498 kW/);
 assert.doesNotMatch(element('#scenarioTableBody').innerHTML,/10.75/);
 const refreshed=evaluate('migrateProject(old)');
 assert.equal(refreshed.result.engineVersion,engine.ENGINE_VERSION);
@@ -68,3 +68,21 @@ console.log('ok - proyectos anteriores recalculados, entradas originales preserv
 const industrial=fs.readFileSync(require.resolve('../industrial.html'),'utf8');
 for(const match of industrial.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]);
 console.log('ok - sintaxis de interfaces convencional e industrial');
+context.storedRoom={...data,applicationType:'Conservación media temperatura',schemaVersion:2};
+evaluate('applyData(FrigoCalcEngine.migrateData(storedRoom)); runCalculation({revealResults:false});');
+const daily=evaluate('lastResult');
+assert.equal(daily.capacityBasis,'daily');
+assert.equal(daily.requiredCapacity,daily.totalEnergy/18);
+for(const selector of ['#targetHoursField','#marginField','#protectionField']){
+  assert.equal(element(selector).classList.contains('hidden'),true);
+}
+assert.match(element('#reportBody').innerHTML,/Balance diario sin margen/);
+assert.doesNotMatch(element('#reportBody').innerHTML,/Tiempo objetivo|margen explícito/);
+assert.equal(element('#overviewCapacity').textContent,element('#liveCapacity').textContent);
+assert.equal(element('#reportCapacity').textContent,element('#liveCapacity').textContent);
+evaluate('addDoorScenario()');
+assert.ok(evaluate('scenarios.at(-1).result.air.energy')<daily.air.energy);
+evaluate('applyData(fixture);runCalculation({revealResults:false})');
+assert.equal(element('#marginField').classList.contains('hidden'),false);
+assert.match(element('#reportBody').innerHTML,/Tiempo objetivo/);
+console.log('ok - balance diario al reabrir conservación, reporte y cambio de aplicación');
