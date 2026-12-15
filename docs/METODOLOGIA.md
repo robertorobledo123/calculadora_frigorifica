@@ -1,12 +1,20 @@
 # Metodología
 
-Versión del motor: `2026.12-door-exchange`.
+Versión del motor: `2026.12-daily-balance`.
 
 Esta aplicación entrega cálculos preliminares. La selección final de equipos requiere software o datos certificados del fabricante.
 
 ## Convencional
 
+### Conservación y proceso
+
+En conservación de media temperatura y de congelados, la potencia frigorífica es la suma de las energías térmicas de 24 h dividida entre las horas efectivas de funcionamiento del compresor. Este balance diario sirve para comparar cámaras de conservación. Alcanzar una temperatura de centro en un plazo exige verificar el proceso por separado.
+
+Los proyectos anteriores se recalculan al abrirlos. El esquema 3 conserva las entradas originales. En conservación se ignoran el margen y el plazo de enfriamiento anteriores y se interpretan las horas como efectivas. Si el horario guardado incluía paradas, actualiza ese campo. Para preenfriamiento y demás aplicaciones de proceso siguen vigentes la ventana de enfriamiento, la disponibilidad y el margen.
+
 ### Transmisión
+
+En conservación modular se toman las dimensiones interiores y se estima el área a la mitad del espesor de cada panel. En metros, se suma el espesor del muro al largo y ancho, y la semisuma de espesores de techo y piso a la altura. Un espesor ausente se toma como cero para esta corrección geométrica. Para 8 × 5 × 3 m y espesores de 75, 75 y 100 mm se obtienen 81.20 m² brutos de muro y 40.98 m² de techo, como en la captura de referencia. La iluminación y el volumen siguen usando medidas interiores.
 
 Para la captura libre se usa la U de la ficha del conjunto. Si se ingresa conductividad λ, se requiere el espesor y se estima la U de una sola capa homogénea como `λ / (espesor_mm / 1000)`. La descripción identifica el material. La aproximación omite películas superficiales, otras capas y puentes térmicos. La relación para la resistencia de la capa es `R = e / λ` (ISO 6946, resistencia térmica de capas homogéneas); la U del conjunto completo debe obtenerse de su ficha o de la resistencia total.
 
@@ -58,7 +66,26 @@ Presión:
 
 ### Infiltración
 
-Para puertas con intercambio natural y apertura cíclica se usa Gosney–Olama, según ASHRAE Handbook—Refrigeration, capítulo 24, ecuaciones 14–17 (SI), y la formulación de cámaras de EnergyPlus:
+#### Estimación de renovaciones en conservación positiva
+
+Para la aplicación de media temperatura con interior de 0 °C o más y ambiente más caliente, el modo de puerta usa una aproximación empírica de ventilación natural. Permite comparar contra [Client360, cámaras frigoríficas](https://client360.intarcon.com/room/coldroom). La ecuación es propia y los valores de contraste son observaciones de la interfaz del 15 de diciembre de 2026.
+
+`V = C × ancho × alto × segundos_abierta × √(g × alto × (T_ext − T_int) / (273.15 + T_int))`
+
+Las dimensiones se expresan en m, las temperaturas en °C y la gravedad en m/s². La razón térmica representa la flotación por diferencia de temperatura. El volumen diario en m³ se expresa a condiciones interiores. Las renovaciones diarias son V dividido por el volumen interior. La masa de aire seco es V por la densidad interior. Se usa la diferencia de entalpías en las condiciones locales. La ventilación de referencia no recoge un factor de cortina ni de tráfico.
+
+El coeficiente adimensional C = 0.0613 es la media redondeada de dos valores obtenidos despejando C a partir de las renovaciones mostradas, con 30 aperturas de 30 segundos cada una.
+
+| Volumen | Puerta | Interior / exterior | Renovaciones por día | C |
+|---|---|---|---|---|
+| 120 m³ | 1.2 × 2.2 m | 3 / 32 °C | 1.8 | 0.06039 |
+| 12 m³ | 0.8 × 1.8 m | 0 / 35 °C | 10.1 | 0.06217 |
+
+La validación de potencia cubre las dos cámaras, 15 a 60 aperturas diarias e interiores de 3 y 8 °C. Otras condiciones son extrapolaciones. El redondeo de las renovaciones, la temperatura del suelo, el área de la puerta y las propiedades del empaque afectan la comparación. Este modelo no sirve para extracción mecánica, viento o flujo cruzado. La diferencia del 5 % es un criterio de prueba de estos ejemplos, sin garantía para otras instalaciones.
+
+#### Puertas en congelación, procesos y otros casos
+
+Fuera del caso anterior, para puertas con intercambio natural y apertura cíclica se usa Gosney–Olama, según ASHRAE Handbook—Refrigeration, capítulo 24, ecuaciones 14–17 (SI), y la formulación de cámaras de EnergyPlus:
 
 - [ASHRAE, cargas de instalaciones frigoríficas](https://handbook.ashrae.org/Handbooks/R26/SI/r26_ch24/r26_ch24_si.aspx)
 - [EnergyPlus, Engineering Reference, Refrigeration Equipment](https://energyplus.net/assets/nrel_custom/pdfs/pdfs_v25.1.0/EngineeringReference.pdf), sección de infiltración de walk-ins, ecuaciones 18.160–18.163.
@@ -86,7 +113,7 @@ Otros métodos conservados:
 
 `Q = masa_aire_seco x max(0, h_exterior - h_interior) / 3600`, en kWh/día.
 
-Se reportan volumen exterior, masa de aire seco, diferencia de entalpía, energía sensible, latente y total. Para el desglose sensible se usa `(1.006 + 1.86 W_interior) DeltaT`, limitado entre cero y la carga neta; latente es el resto. Así el desglose suma exactamente el total, incluso con enfriamiento o secado compensatorio. No incluye calor adicional por congelación del condensado.
+En estos otros métodos se reportan volumen exterior, masa de aire seco, diferencia de entalpía, energía sensible, latente y total. Para el desglose sensible se usa `(1.006 + 1.86 W_interior) DeltaT`, limitado entre cero y la carga neta; latente es el resto. Así el desglose suma exactamente el total, incluso con enfriamiento o secado compensatorio. No incluye calor adicional por congelación del condensado.
 
 Ejemplo de verificación: cámara de 3 × 3 × 2.44 m a 0 °C/85% HR, exterior a 40 °C/70% HR, altitud 1650 m; puerta 1.2 × 2.2 m, 30 aperturas de 1 min/día y factor de paso 0.72: **44.9649 kWh/día** de infiltración. Se valida además el ejemplo de ASHRAE con A=7.431 m², H=3.048 m, densidades 1.41 y 1.25 kg/m³ y diferencia de entalpía 38.2 kJ/kg: aproximadamente 158.1 kW a flujo establecido.
 
@@ -110,7 +137,9 @@ Si hay producto entrante que se está enfriando, su temperatura final no puede s
 
 ### Empaque
 
-`Q = masa_producto_diaria x porcentaje_empaque x Cp_empaque x DeltaT / 3600`
+`Q = masa_base × (porcentaje_empaque / 100) × Cp_empaque × DeltaT / 3600`
+
+En proceso se usa la masa diaria entrante. En conservación se usa el inventario si hay rotación y la masa entrante si falta inventario. Sin entrada, Q de empaque vale cero. Es una convención de comparación. En Client360, con 8000 kg almacenados, 5 % de cartón y 20 K, la diferencia entre incluir y omitir el cartón fue 12000 kJ/día y permaneció fija al variar la rotación. Frigo Espacios conserva el Cp introducido por el usuario, 1.4 kJ/(kg·K) en el ejemplo, para un total de 11200 kJ/día de empaque.
 
 ### Respiración
 
@@ -128,14 +157,21 @@ Usa inventario promedio almacenado, no masa entrante diaria.
 
 ### Capacidad y consumo
 
-Ingresa las horas diarias disponibles antes del deshielo. El motor descuenta una sola vez los minutos de deshielo, goteo y retardo por evento, más las horas de paro adicional cuando correspondan. Por ejemplo, con 20 h disponibles y cuatro deshielos de 30 min quedan 18 h útiles. Si las paradas igualan o superan las horas disponibles, el horario es inviable y se bloquea la selección.
+En conservación, introduce las horas efectivas. La energía de deshielo se mantiene y no se vuelven a descontar paradas ni se aplica un margen adicional.
+
+En proceso, ingresa las horas diarias disponibles antes del deshielo. El motor descuenta una sola vez los minutos de deshielo, goteo y retardo por evento, más las horas de paro adicional cuando correspondan. Por ejemplo, con 20 h disponibles y cuatro deshielos de 30 min quedan 18 h útiles. Si las paradas igualan o superan las horas disponibles, el horario es inviable y se bloquea la selección.
 
 - Energía térmica diaria: suma de cargas, `kWh/dia`.
 - Carga promedio: `energia / 24`, `kW`.
 - Capacidad por energía diaria: `energia / horas_netas`.
 - Capacidad de proceso: carga del producto en su ventana objetivo más el resto en horas netas.
-- Capacidad de selección: máximo de capacidad diaria, proceso y recuperación, con margen explícito.
+- Capacidad de selección en conservación: capacidad por energía diaria.
+- Capacidad de selección en proceso: máximo de capacidad diaria, proceso y recuperación, con margen explícito.
 - Consumo mensual: `(energia_termica_diaria / COP + electricos_directos) x 30`.
+
+### Referencias de prueba
+
+La batería de pruebas de la calculadora reproduce los valores de potencia de Client360 en W y exige una diferencia absoluta relativa inferior al 5 % en cada caso. La cámara de 120 m³ usa aire a 3 °C, 80 % HR, ambiente a 32 °C, 50 % HR, 1550 m de altitud y suelo supuesto a 22 °C. Entran 2000 kg diarios de cerveza de 25 a 5 °C. Las cargas internas suman 14.02 kWh/día incluyendo las dos horas adicionales de ventiladores. En la cámara de 12 m³ a 8 °C se supuso un suelo a 22.7 °C usando la máxima media mensual mostrada. La ventilación se ensayó con 40 aperturas de 30 segundos. Ambos balances usan 18 h/día. Consulta los casos completos en [las pruebas del motor](../test/calc-engine.test.js).
 
 ## Industrial
 

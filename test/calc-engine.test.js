@@ -250,3 +250,71 @@ run('migracion conserva proyectos anteriores', () => {
   assert.equal(migrated.data.auxiliaryWatts, 100);
 });
 
+
+// Client360, 15-12-2026. The references are displayed cooling powers in W.
+// Each variant changes only the field shown compared with the base room.
+function beverageRoom() {
+  return { ...baseData(), applicationType:'Conservación media temperatura',
+    length:8, width:5, height:3, insideTemp:3, outsideTemp:32, insideRH:80, outsideRH:50, soilTemp:22,
+    solarCorrection:0, altitudeM:1550, wallU:.32, roofU:.32, floorU:.34, doorU:.5,
+    insulation:{wall:{thickness:75},roof:{thickness:75},floor:{thickness:100}},
+    doorMinutes:.5, doorProtection:.72, dailyProductMass:2000, inventoryMass:8000, productInTemp:25,
+    productOutTemp:5, productHours:12, cpAbove:3.9, packagingPct:5, packagingCp:1.4,
+    peopleCount:2, peopleHours:3, lightingHours:6, fanWatts:500, pumpWatts:0, auxiliaryWatts:0,
+    defrostKw:0, defrostCount:0, defrostMinutes:0, evapTemp:-4 };
+}
+function checkReference(input,watts){
+  assert.deepEqual(engine.validateData(input),[]);
+  const result=engine.calculate(input);
+  const pct=100*Math.abs(result.requiredCapacity*1000/watts-1);
+  console.log('  %d W vs %d W (%s %)',Math.round(result.requiredCapacity*1000),watts,pct.toFixed(2));
+  assert.ok(pct < 5, 'diferencia de ' + pct + '%');
+  assert.deepEqual(result.validationProblems,[]);
+  approx(result.requiredCapacity,result.totalEnergy/input.runtimeHours);
+  return result;
+}
+run('conservación comparada con Client360, menos de 5% por caso',()=>{
+  const d=beverageRoom();
+  const r=checkReference(d,5445);
+  approx(r.thermalBreakdown.packaging,400*1.4*20/3600);
+  approx(r.loads[0].detail.geometry.grossWallArea,2*(8.075+5.075)*3.0875);
+  approx(r.geometry.floorArea,40);
+  approx(r.air.volumeDetail.airChangesPerDay,1.8,.05);
+  approx(r.thermalBreakdown.lighting,1.92);
+  for (const [changes,w] of [
+    [{doorOpenings:15},5324],[{doorOpenings:60},5688],[{dailyProductMass:1000},4242],
+    [{dailyProductMass:3000},6649],[{doorHeight:3},5589],[{outsideRH:25},5351],
+    [{outsideRH:80},5562],[{packagingPct:0},5260],[{inventoryMass:12000,dailyProductMass:3000},6742]
+  ]) checkReference({...d,...changes},w);
+  // Ventilation width can be edited independently of transmission area in
+  // Client360, so compare only the ventilation component in this check.
+  approx(engine.infiltrationLoad({...d,doorWidth:2.4}).energy,2*r.air.energy);
+  approx(engine.infiltrationLoad({...d,doorOpenings:0}).energy,0);
+  approx(engine.packagingEnergy({...d,dailyProductMass:0}).energy,0);
+});
+run('segunda cámara de 12 m³, aire a 8 °C, sin empaque',()=>{
+  checkReference({...beverageRoom(),length:2,width:3,height:2,insideTemp:8,outsideTemp:35,
+    soilTemp:22.7,insideRH:85,outsideRH:24.18,wallU:.25,roofU:.25,floorU:.25,doorU:1/3,
+    altitudeM:0,doorWidth:.8,doorHeight:1.8,doorOpenings:40,dailyProductMass:300,
+    inventoryMass:3000,productOutTemp:8,cpAbove:3.62,packagingPct:0,peopleCount:0,
+    lightingDensity:0,fanWatts:100,fanHours:18,evapTemp:0,
+    insulation:{wall:{thickness:100},floor:{thickness:100},roof:{thickness:100}}},783);
+});
+run('conservación usa horas efectivas, sin margen ni ventana de proceso heredados',()=>{
+  const d=beverageRoom();
+  const r=engine.calculate(d);
+  const old=engine.migrateData({...d,schemaVersion:2,productHours:1,safetyMargin:65,doorProtection:1});
+  assert.equal(old.schemaVersion,3);
+  assert.equal(old.safetyMargin,65);
+  approx(engine.calculate(old).requiredCapacity,r.requiredCapacity);
+  const net={...d,defrostCount:2,defrostMinutes:30,defrostKw:4,defrostFraction:50};
+  approx(engine.calculate(net).requiredCapacity,(r.totalEnergy+2)/18);
+  assert.deepEqual(engine.validateData({...d,productHours:undefined,safetyMargin:undefined}),[]);
+  assert.throws(()=>engine.calculate({...d,runtimeHours:0}),RangeError);
+  const frozen=engine.calculate({...d,applicationType:'Conservación de congelados',insideTemp:-18});
+  assert.equal(frozen.air.method,'door');
+  approx(frozen.requiredCapacity,frozen.totalEnergy/18);
+  const process=engine.calculate({...d,applicationType:'Preenfriamiento'});
+  assert.equal(process.capacityBasis,'process');
+  approx(process.requiredCapacity,7.434195437,1e-6);
+});

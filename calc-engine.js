@@ -3,8 +3,20 @@
   if (typeof module === 'object' && module.exports) module.exports = engine;
   root.FrigoCalcEngine = engine;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const ENGINE_VERSION = '2026.12-door-exchange';
-  const SCHEMA_VERSION = 2;
+  const ENGINE_VERSION = '2026.12-daily-balance';
+  const SCHEMA_VERSION = 3;
+
+  function isStorage(data) {
+    return ['Conservación media temperatura', 'Conservación de congelados'].includes(data.applicationType);
+  }
+
+  // See docs/METODOLOGIA.md. Air changes are an empirical estimate, not
+  // a vendor formula. Use the established door model outside positive storage.
+  function usesStorageAir(data) {
+    return data.applicationType === 'Conservación media temperatura' &&
+      Number(data.insideTemp) >= 0 && Number(data.outsideTemp) > Number(data.insideTemp) &&
+      (!data.infiltrationMethod || data.infiltrationMethod === 'door');
+  }
   const KW_TO_BTUH = 3412.142;
   const KW_PER_TR = 3.5168525;
   const STANDARD_PRESSURE_KPA = 101.325;
@@ -129,8 +141,24 @@
     return Number.isFinite(u) && u > 0 ? u : null;
   }
 
-  function transmissionLoad(data) {
+  function envelopeGeometry(data) {
     const g = geometry(data);
+    // Mid-panel areas of a modular room from interior dimensions. No
+    // thickness supplied means no geometric correction for that layer.
+    if (isStorage(data)) {
+      const thickness = key => positive(data.insulation?.[key]?.thickness) / 1000;
+      const l = g.length + thickness('wall'), w = g.width + thickness('wall');
+      const h = g.height + (thickness('roof') + thickness('floor')) / 2;
+      g.grossWallArea = 2 * (l + w) * h;
+      g.wallArea = g.netWallArea = g.grossWallArea - g.doorArea;
+      g.roofArea = g.floorArea = l * w;
+      g.totalArea = g.grossWallArea + 2 * l * w;
+    }
+    return g;
+  }
+
+  function transmissionLoad(data) {
+    const g = envelopeGeometry(data);
     const insideTemp = finite(data.insideTemp);
     const wallOutdoorTemp = finite(data.outsideTemp) + positive(data.solarCorrection);
     const soilTemp = Number.isFinite(Number(data.soilTemp)) ? Number(data.soilTemp) : Math.min(finite(data.outsideTemp), 24);
@@ -204,7 +232,25 @@
     };
   }
 
+  function storageAirVolume(data) {
+    // Dimensionless exchange coefficient from two observed natural ventilation
+    // rates in Client360 (positive rooms only). Volume at room conditions.
+    const exchangeCoefficient = 0.0613;
+    const thermalRatio = (Number(data.outsideTemp) - Number(data.insideTemp)) / (273.15 + Number(data.insideTemp));
+    const doors = normalizeDoors(data).map(door => {
+      const openSeconds = door.openingsPerDay * door.minutesOpen * 60;
+      const velocity = exchangeCoefficient * Math.sqrt(9.81 * door.height * thermalRatio);
+      const volume = door.width * door.height * openSeconds * velocity;
+      return { ...door, openSeconds, volume };
+    });
+    const volume = doors.reduce((sum, door) => sum + door.volume, 0);
+    const room = geometry(data).volume;
+    return { method: 'storage', model: 'Renovaciones estimadas por apertura', doors,
+      volume, airChangesPerDay: room > 0 ? volume / room : 0 };
+  }
+
   function infiltrationVolume(data) {
+    if (usesStorageAir(data)) return storageAirVolume(data);
     const method = data.infiltrationMethod || 'door';
     if (method === 'airChanges') {
       const g = geometry(data);
@@ -231,7 +277,8 @@
     const volumeInfo = infiltrationVolume(data);
     const outside = airState(data, 'outside', pressure);
     const inside = airState(data, 'inside', pressure);
-    const massDryAir = volumeInfo.volume * dryAirDensity(outside.temp, outside.rh, pressure);
+    const reference = volumeInfo.method === 'storage' ? inside : outside;
+    const massDryAir = volumeInfo.volume * dryAirDensity(reference.temp, reference.rh, pressure);
     const sensibleKJkg = (1.006 + 1.86 * inside.w) * (outside.temp - inside.temp);
     const enthalpyDifference = Math.max(0, outside.h - inside.h);
     const energy = massDryAir * enthalpyDifference / 3600;
@@ -331,7 +378,10 @@
   }
 
   function packagingEnergy(data) {
-    const packagingMass = dailyProductMass(data) * positive(data.packagingPct) / 100;
+    const incoming = dailyProductMass(data);
+    // Client360 storage basis: stock mass, independent of daily turnover.
+    const basis = isStorage(data) && incoming > 0 ? positive(data.inventoryMass) || incoming : incoming;
+    const packagingMass = basis * positive(data.packagingPct) / 100;
     const deltaT = Math.abs(finite(data.productInTemp) - finite(data.productOutTemp));
     const energy = packagingMass * positive(data.packagingCp) * deltaT / 3600;
     return { energy, packagingMass, deltaT };
@@ -367,6 +417,10 @@
   const NO_COOLING_TIME = 'No quedan horas útiles para refrigerar. Revisa las horas disponibles antes del deshielo y la duración de las paradas.';
 
   function defrostAvailability(data) {
+    // In storage the user enters actual compressor running hours. The
+    // thermal/electrical defrost energy is still counted by defrostLoad.
+    if (isStorage(data)) return { defrostMinutes: 0, unavailableHours: 0,
+      availableHours: positive(data.runtimeHours), recoveryLoadKw: 0 };
     const defrostMinutes = positive(data.defrostCount) * (positive(data.defrostMinutes) + positive(data.dripMinutes) + positive(data.fanDelayMinutes));
     const unavailableHours = defrostMinutes / 60 + positive(data.extraDowntimeHours);
     const availableHours = Math.max(0, positive(data.runtimeHours, 24) - unavailableHours);
@@ -446,8 +500,9 @@
   }
 
   function calculate(data) {
-    const g = geometry(data);
+    const storage = isStorage(data);
     const transmission = transmissionLoad(data);
+    const g = { ...geometry(data), envelopeArea: transmission.geometry.totalArea };
     const infiltration = infiltrationLoad(data);
     const productDetail = productThermalEnergy(data);
     const packaging = packagingEnergy(data);
@@ -476,12 +531,12 @@
     const totalEnergy = loads.reduce((sum, item) => sum + item.energy, 0);
     const netRuntime = availability.availableHours;
     if (netRuntime <= 0) throw new RangeError(NO_COOLING_TIME);
-    const productWindow = clamp(finite(data.productHours, netRuntime), 0.1, 24);
+    const productWindow = storage ? netRuntime : clamp(finite(data.productHours, netRuntime), 0.1, 24);
     const energyCapacity = totalEnergy / netRuntime;
-    const processCapacity = productCooling / productWindow + (totalEnergy - productCooling) / netRuntime;
+    const processCapacity = storage ? energyCapacity : productCooling / productWindow + (totalEnergy - productCooling) / netRuntime;
     const recoveryCapacity = availability.recoveryLoadKw;
-    const capacityBeforeMargin = Math.max(energyCapacity, processCapacity, recoveryCapacity);
-    const requiredCapacity = applyDesignMargin(capacityBeforeMargin, data.safetyMargin);
+    const capacityBeforeMargin = storage ? energyCapacity : Math.max(energyCapacity, processCapacity, recoveryCapacity);
+    const requiredCapacity = storage ? energyCapacity : applyDesignMargin(capacityBeforeMargin, data.safetyMargin);
     const conversions = convertCapacity(requiredCapacity);
     const cop = estimatedCop(data);
     const consumption = monthlyConsumption(totalEnergy, cop, equipmentDirectElectric, 30);
@@ -493,6 +548,7 @@
     const dominant = [...loads].sort((a, b) => b.energy - a.energy)[0] || loads[0];
 
     const result = {
+      capacityBasis: storage ? 'daily' : 'process',
       engineVersion: ENGINE_VERSION,
       schemaVersion: SCHEMA_VERSION,
       timestamp: new Date().toISOString(),
@@ -563,7 +619,7 @@
       ['respiration', 'La respiración no puede ser negativa.', value => value >= 0],
       ['packagingPct', 'El porcentaje de empaque debe estar entre 0 y 100.', value => value >= 0 && value <= 100],
       ['packagingCp', 'El Cp de empaque no puede ser negativo.', value => value >= 0],
-      ['runtimeHours', 'Las horas disponibles antes del deshielo deben estar entre 1 y 24.', value => value >= 1 && value <= 24],
+      ['runtimeHours', 'Las horas de funcionamiento deben estar entre 1 y 24.', value => value >= 1 && value <= 24],
       ['productHours', 'El tiempo objetivo de producto debe estar entre 0.1 y 24 h.', value => value >= 0.1 && value <= 24],
       ['safetyMargin', 'El margen de diseño debe estar entre 0 y 100%.', value => value >= 0 && value <= 100],
       ['carnotEfficiency', 'La eficiencia vs. Carnot debe estar entre 10 y 80%.', value => value >= 10 && value <= 80],
@@ -571,6 +627,7 @@
     ];
 
     checks.forEach(([key, message, test]) => {
+      if (isStorage(data) && ['productHours', 'safetyMargin'].includes(key)) return;
       const rawValue = key === 'dailyProductMass' ? (data.dailyProductMass ?? data.productMass) : data[key];
       const value = Number(rawValue);
       if (!Number.isFinite(value) || !test(value)) errors.push(message);
@@ -636,8 +693,8 @@
 
   function migrateData(data = {}) {
     return {
-      schemaVersion: SCHEMA_VERSION,
       ...data,
+      schemaVersion: SCHEMA_VERSION,
       dailyProductMass: data.dailyProductMass ?? data.productMass ?? 0,
       inventoryMass: data.inventoryMass ?? data.productMass ?? 0,
       soilTemp: data.soilTemp ?? Math.min(Number(data.outsideTemp) || 24, 24),
@@ -653,8 +710,8 @@
 
   function migrateProjectRecord(record = {}) {
     const migrated = {
-      schemaVersion: SCHEMA_VERSION,
       ...record,
+      schemaVersion: SCHEMA_VERSION,
       data: migrateData(record.data || record)
     };
     if (record.result?.data) migrated.result = { ...record.result, data: migrateData(record.result.data), schemaVersion: SCHEMA_VERSION };
@@ -681,8 +738,11 @@
     moistAirEnthalpy,
     dryAirDensity,
     doorwayDryAirFlow,
+    isStorage,
+    usesStorageAir,
     normalizeDoors,
     geometry,
+    envelopeGeometry,
     insulationU,
     transmissionLoad,
     airState,

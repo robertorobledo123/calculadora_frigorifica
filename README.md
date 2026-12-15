@@ -41,9 +41,12 @@ La calculadora distingue:
 - energía térmica diaria, `kWh/día`;
 - carga promedio, `kW`;
 - capacidad máxima de proceso, `kW`;
-- capacidad de selección con margen explícito, `kW`;
+- potencia de conservación por balance diario sin margen, `kW`;
+- capacidad de proceso con margen explícito, `kW`;
 - consumo eléctrico directo, `kWh/día` y `kWh/mes`;
 - potencia eléctrica instantánea, `kW`.
+
+En conservación, las horas son las efectivas del compresor. Al abrir proyectos anteriores revisa si incluían tiempos de parada. Consulta la [metodología y los límites de las pruebas frente a Client360](docs/METODOLOGIA.md).
 
 ## Advertencias
 
